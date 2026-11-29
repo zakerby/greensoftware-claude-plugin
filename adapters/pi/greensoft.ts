@@ -27,12 +27,12 @@ function findScanner(cwd: string): string | undefined {
 }
 
 export default function (pi: ExtensionAPI) {
-  pi.on("tool_result", async (event: any) => {
+  pi.on("tool_result", async (event: any, ctx: any) => {
     if ((event.toolName !== "write" && event.toolName !== "edit") || event.isError) return;
     const input = event.input ?? {};
     const file = input.path ?? input.file_path ?? input.filePath;
     if (typeof file !== "string") return;
-    const cwd = process.cwd();
+    const cwd: string = ctx?.cwd ?? process.cwd(); // session cwd, which may differ from the process cwd
     const scanner = findScanner(cwd);
     if (!scanner) return;
 

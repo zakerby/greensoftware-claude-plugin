@@ -384,24 +384,33 @@ function parseMaybeJson(v) {
   try { return JSON.parse(v); } catch { return v; }
 }
 
-// Files touched by the tool call, plus the text the call added (to report only new signals).
+// Files touched by the tool call, the text the call added (to report only new signals), and the
+// files written whole (new or fully replaced), for which every finding is relevant.
 function touched(p) {
   const raw = parseMaybeJson(p.tool_input ?? p.toolArgs ?? {});
   const files = [];
   const added = [];
+  const whole = [];
   if (typeof raw === "string") { // e.g. a bare apply_patch body
-    collectPatch(raw, files, added);
+    collectPatch(raw, files, added, whole);
   } else if (raw && typeof raw === "object") {
     for (const k of ["file_path", "path", "filePath", "notebook_path"]) if (typeof raw[k] === "string") files.push(raw[k]);
     for (const k of ["new_string", "new_str", "newText", "file_text", "content"]) if (typeof raw[k] === "string") added.push(raw[k]);
+    // A whole-file write (content / file_text, or a create command) has no partial-edit context.
+    if (["file_text", "content"].some((k) => typeof raw[k] === "string") || raw.command === "create") whole.push(...files);
     if (Array.isArray(raw.edits)) for (const e of raw.edits) for (const k of ["new_string", "newText"]) if (typeof e?.[k] === "string") added.push(e[k]);
-    if (typeof raw.command === "string" && /\*\*\* (Add|Update) File:/.test(raw.command)) collectPatch(raw.command, files, added);
+    if (typeof raw.command === "string" && /\*\*\* (Add|Update) File:/.test(raw.command)) collectPatch(raw.command, files, added, whole);
   }
-  return { files, added };
+  return { files, added, whole };
 }
 
-function collectPatch(text, files, added) {
-  for (const m of text.matchAll(/^\*\*\* (?:Add|Update) File:\s*(.+?)\s*$/gm)) files.push(m[1]);
+function collectPatch(text, files, added, whole) {
+  for (const m of text.matchAll(/^\*\*\* (Add|Update) File:\s*(.+?)\s*$/gm)) {
+    files.push(m[2]);
+    if (m[1] === "Add") whole.push(m[2]);
+  }
+  // A rename ("*** Move to:") leaves the file at its destination path only.
+  for (const m of text.matchAll(/^\*\*\* Move to:\s*(.+?)\s*$/gm)) files.push(m[1]);
   for (const l of text.split(/\r?\n/)) if (l.startsWith("+") && !l.startsWith("+++")) added.push(l.slice(1));
 }
 
@@ -413,17 +422,18 @@ function runHook() {
   const fmtArg = args.indexOf("--format");
   const format = fmtArg >= 0 ? args[fmtArg + 1] : detectFormat(payload);
   const cwd = payload.cwd || process.cwd();
-  const { files: rawFiles, added } = touched(payload);
+  const { files: rawFiles, added, whole: rawWhole } = touched(payload);
   const files = [...new Set(rawFiles.map((f) => path.resolve(cwd, f)))].filter((f) => fs.existsSync(f));
   if (!files.length) process.exit(0);
   const root = process.env.CLAUDE_PROJECT_DIR || cwd;
+  const wholeRel = new Set(rawWhole.map((f) => path.relative(root, path.resolve(cwd, f)) || path.basename(f)));
   const res = scan(root, files);
   // For edits, only report what the edit itself introduced, so legacy files do not repeat the
-  // same warnings on every change. A whole-file write (no added text known) reports everything.
+  // same warnings on every change. Whole-file writes and new files report everything.
   let relevant = res.findings.filter((f) => f.severity !== "info");
   if (added.length) {
     const addedText = added.join("\n");
-    relevant = relevant.filter((f) => f.line && f.snippet && addedText.includes(f.snippet.slice(0, 120)));
+    relevant = relevant.filter((f) => wholeRel.has(f.file) || (f.line && f.snippet && addedText.includes(f.snippet.slice(0, 120))));
   }
   if (!relevant.length) process.exit(0);
 

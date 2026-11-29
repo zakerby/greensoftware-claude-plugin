@@ -62,6 +62,13 @@ Skills are then invoked by each harness's own mechanism: `/greensoft:green-audit
 `/green-audit` or `/skill:green-audit` elsewhere, or just ask for a green audit and the agent picks
 the skill from its description.
 
+**Hook prerequisite.** The Copilot and Codex hook templates call the scanner at a project-relative
+path (`.github/skills/...` for Copilot, `.agents/skills/...` for Codex). Packaged and `--global`
+installs do not create those copies, so for these hooks also run a project-local install from the
+repo root (`node scripts/install.mjs --target copilot` or `--target agents`, without `--global`),
+or edit the hook command to point at your global scanner. The Codex auditor TOML falls back to
+`~/.agents/skills` when the project has no copy; the Pi extension also searches the global folders.
+
 Requires Node.js (the scanner and installer have no other dependency).
 
 **Status of the non-Claude adapters.** They were written from each vendor's documentation and the
