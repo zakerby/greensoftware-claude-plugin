@@ -10,282 +10,168 @@
 //   node green-scan.mjs --hook [--format claude|copilot|codex]
 //                                          read a PostToolUse payload on stdin (format auto-detected)
 //   node green-scan.mjs --list-rules       print the rule catalog
+//   add --rules FILE to any mode to use another rule referential (default: ../references/rules.yaml)
 
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseYaml } from "./yaml-lite.mjs";
 
 // ---------------------------------------------------------------------------
-// Rule catalog
-// family = RGESN 2024 family (Strategy, Specifications, Architecture, UX/UI,
-//          Contents, Frontend, Backend, Hosting, Algorithms)
-// refs   = where the practice comes from. GSF pattern names come from
-//          https://patterns.greensoftware.foundation ; GreenIT refs name the
-//          practice theme from "Écoconception web : les 115 bonnes pratiques".
+// Rule referential: ../references/rules.yaml (the header of that file documents the format).
+// Rules are data; this section validates them and compiles them into the matcher objects
+// used by the scanner below.
 // ---------------------------------------------------------------------------
 
-const WEB_TEMPLATES = /\.(html?|jsx|tsx|vue|svelte|astro|cshtml|razor|php|twig|erb|hbs|ejs|njk|liquid)$/i;
-const SCRIPTS = /\.(m?js|cjs|jsx|tsx?|vue|svelte)$/i;
-const BACKEND = /\.(m?js|cjs|tsx?|py|java|kt|cs|php|go|rb|rs|scala)$/i;
-const CODE_AND_SQL = /\.(m?js|cjs|tsx?|py|java|kt|cs|php|go|rb|rs|scala|sql)$/i;
-const YAML = /\.ya?ml$/i;
-const CONFIG = /(\.(ya?ml|json|properties|toml|ini|env|conf)$)|(appsettings.*\.json$)/i;
-const IS_TEST = /(^|[\\/])(tests?|__tests__|spec|specs|e2e|fixtures?|mocks?)([\\/])|\.(test|spec)\.[a-z]+$/i;
-
-const lineRules = [
-  {
-    id: "GS-FE-001", severity: "low", family: "Frontend",
-    title: "Image without lazy loading",
-    files: WEB_TEMPLATES,
-    test: (l) => /<img\b/i.test(l) && !/loading\s*=/i.test(l) && !/fetchpriority\s*=\s*["']?high/i.test(l),
-    fix: 'Add loading="lazy" (and explicit width/height) to below-the-fold images.',
-    refs: { gsf: "Defer offscreen images", greenit: "Images: load only what is displayed", rgesn: "Frontend" },
-  },
-  {
-    id: "GS-FE-002", severity: "high", family: "UX/UI",
-    title: "Video or audio that autoplays",
-    files: WEB_TEMPLATES,
-    test: (l) => /<(video|audio)\b[^>]*\bautoplay\b/i.test(l) || /\bautoPlay\s*(=|:)\s*\{?\s*true/.test(l),
-    fix: "Remove autoplay; let the user start media. Use preload=\"none\" or \"metadata\" and a poster image.",
-    refs: { greenit: "Avoid autoplay of videos and sounds", rgesn: "UX/UI" },
-  },
-  {
-    id: "GS-FE-003", severity: "medium", family: "Frontend",
-    title: "Short-interval polling with setInterval",
-    files: SCRIPTS,
-    test: (l) => {
-      const m = l.match(/setInterval\s*\([\s\S]*?,\s*(\d[\d_]*)\s*\)/);
-      return m ? Number(m[1].replace(/_/g, "")) < 10000 : false;
-    },
-    severityOf: (l) => {
-      const m = l.match(/setInterval\s*\([\s\S]*?,\s*(\d[\d_]*)\s*\)/);
-      return m && Number(m[1].replace(/_/g, "")) < 1000 ? "high" : "medium";
-    },
-    fix: "Replace polling with push (WebSocket/SSE), or poll less often, back off when idle and stop when the tab is hidden (document.visibilityState).",
-    refs: { greenit: "Avoid unnecessary requests / polling", rgesn: "Frontend" },
-  },
-  {
-    id: "GS-FE-004", severity: "low", family: "Frontend",
-    title: "Remote web font (Google Fonts or similar)",
-    files: /\.(html?|css|scss|less|jsx|tsx|vue|svelte|astro|cshtml|php|twig)$/i,
-    test: (l) => /fonts\.(googleapis|gstatic)\.com|use\.typekit\.net|fonts\.bunny\.net/i.test(l),
-    fix: "Prefer system fonts; otherwise self-host a subset WOFF2 with font-display: swap and limit weights/styles.",
-    refs: { greenit: "Prefer system fonts, limit custom fonts", rgesn: "Frontend" },
-  },
-  {
-    id: "GS-FE-005", severity: "medium", family: "Frontend",
-    title: "Whole heavy library imported",
-    files: SCRIPTS,
-    test: (l) =>
-      /(import\s+[\w*{}\s,]+\s+from\s+|require\s*\(\s*)["'](lodash|moment|jquery|rxjs|ramda|underscore)["']/.test(l) ||
-      /import\s+\*\s+as\s+\w+\s+from\s+["'](lodash|date-fns|rxjs|@mui\/icons-material|antd)["']/.test(l),
-    fix: "Import only what you use (lodash-es per-function imports, date-fns/dayjs instead of moment, native DOM APIs instead of jQuery) so bundlers can tree-shake.",
-    refs: { gsf: "Remove unused assets", greenit: "Use only the needed parts of libraries", rgesn: "Frontend" },
-  },
-  {
-    id: "GS-FE-006", severity: "low", family: "Contents",
-    title: "Animated GIF referenced",
-    files: /\.(html?|css|scss|less|jsx|tsx|vue|svelte|astro|cshtml|php|twig)$/i,
-    test: (l) => /["'(\s][^"'()\s]+\.gif\b/i.test(l),
-    fix: "Replace animated GIFs with a muted, non-autoplaying MP4/WebM, or a static WebP/AVIF.",
-    refs: { gsf: "Deprecate GIFs for animated content", rgesn: "Contents" },
-  },
-  {
-    id: "GS-FE-007", severity: "medium", family: "Strategy",
-    title: "Third-party tracker or analytics tag",
-    files: /\.(html?|jsx|tsx|vue|svelte|astro|m?js|ts|cshtml|php|twig)$/i,
-    test: (l) => /googletagmanager\.com|google-analytics\.com|connect\.facebook\.net|static\.hotjar\.com|doubleclick\.net|snap\.licdn\.com|cdn\.segment\.com|clarity\.ms/i.test(l),
-    fix: "Question each tracker: keep only the measurement you act on, prefer a lightweight first-party/cookieless analytics, and load it after consent.",
-    refs: { gsf: "Avoid tracking unnecessary data", greenit: "Limit third-party services", rgesn: "Strategy" },
-  },
-  {
-    id: "GS-FE-008", severity: "low", family: "Frontend",
-    title: "Render-blocking script (no defer/async/module)",
-    files: /\.(html?|cshtml|php|twig|erb|hbs|ejs|njk|liquid)$/i,
-    test: (l) => /<script\b[^>]*\bsrc\s*=/i.test(l) && !/\b(defer|async)\b|type\s*=\s*["']?module/i.test(l),
-    fix: "Add defer (or type=\"module\") to scripts that are not needed for first paint.",
-    refs: { greenit: "Load JavaScript asynchronously / defer", rgesn: "Frontend" },
-  },
-  {
-    id: "GS-BE-001", severity: "medium", family: "Backend",
-    title: "SELECT * query",
-    files: CODE_AND_SQL,
-    test: (l) => /\bselect\s+\*\s+from\b/i.test(l),
-    fix: "Select only the columns you use; it reduces I/O, memory and transferred data.",
-    refs: { gsf: "Reduce transmitted data", greenit: "Avoid SELECT * in SQL queries", rgesn: "Backend" },
-  },
-  {
-    id: "GS-BE-003", severity: "low", family: "Hosting",
-    title: "Debug/verbose logging level in configuration",
-    files: CONFIG,
-    skipTests: true,
-    test: (l) =>
-      /(^|[\s{,])["']?(level|log_?level|logLevel|root|Default)["']?\s*[:=]\s*["']?(debug|trace|verbose)\b/i.test(l) ||
-      /logging\.level\.[\w.]+\s*[=:]\s*(DEBUG|TRACE)/i.test(l),
-    fix: "Use info/warn in production and keep debug for local profiles; also set a log retention period.",
-    refs: { gsf: "Set storage retention policies", greenit: "Limit logs to what is needed", rgesn: "Hosting" },
-  },
-  {
-    id: "GS-INF-001", severity: "medium", family: "Hosting",
-    title: "Container image with :latest or no tag",
-    files: /(^|[\\/])(Dockerfile[^\\/]*|Containerfile)$|\.dockerfile$/i,
-    test: (l) => {
-      const m = l.match(/^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)/i);
-      if (!m || /^scratch$/i.test(m[1]) || m[1].includes("$")) return false;
-      const img = m[1].split("@")[0];
-      const last = img.split("/").pop();
-      return !last.includes(":") || /:latest$/i.test(img);
-    },
-    fix: "Pin a precise, slim tag (or digest) so image size stays controlled and builds stay cacheable.",
-    refs: { greenit: "Control the weight of deployed artefacts", rgesn: "Hosting" },
-  },
-  {
-    id: "GS-INF-002", severity: "medium", family: "Hosting",
-    title: "Full (non-slim) base image",
-    files: /(^|[\\/])(Dockerfile[^\\/]*|Containerfile)$|\.dockerfile$/i,
-    test: (l) => {
-      const m = l.match(/^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)/i);
-      if (!m) return false;
-      const img = m[1].toLowerCase();
-      if (/slim|alpine|distroless|chiseled|minimal|scratch|ubi-micro|-jre/.test(img)) return false;
-      return /^(docker\.io\/)?(library\/)?(node|python|ruby|openjdk|eclipse-temurin|maven|gradle|golang|php|ubuntu|debian)(:|$)/.test(img) ||
-        /mcr\.microsoft\.com\/dotnet\/sdk/.test(img);
-    },
-    fix: "Build in a full image but run in a slim/alpine/distroless/chiseled runtime image (multi-stage build).",
-    refs: { gsf: "Containerize your workloads", greenit: "Control the weight of deployed artefacts", rgesn: "Hosting" },
-  },
-  {
-    id: "GS-INF-003", severity: "high", family: "Hosting",
-    title: "Job scheduled every minute",
-    files: /\.(ya?ml|json|tf|cron|crontab|ts|js|py|cs|java)$|crontab$/i,
-    test: (l) => /["'\s:=](\*|\*\/1)\s+\*\s+\*\s+\*\s+\*\s*["'\s]?$/.test(l) || /cron\s*\(\s*["']\*\s+\*\s+\*\s+\*\s+\*/.test(l) || /rate\(\s*1\s+minutes?\s*\)/.test(l),
-    fix: "Run less often or event-driven; time-shift non-urgent jobs to low-carbon / off-peak windows.",
-    refs: { gsf: "Time-shift Kubernetes cron jobs", rgesn: "Hosting" },
-  },
-  {
-    id: "GS-AI-001", severity: "info", family: "Algorithms",
-    title: "Generative AI / LLM API usage",
-    files: BACKEND,
-    test: (l) => /from\s+["']?(openai|anthropic|@anthropic-ai\/sdk|@google\/genai|mistralai|langchain[\w/-]*|ollama)["']?|import\s+(openai|anthropic)\b|require\(["'](openai|@anthropic-ai\/sdk)["']\)|Azure\.AI\.OpenAI|com\.openai/.test(l),
-    fix: "Check the AI section of the audit: is AI needed here, smallest adequate model, prompt caching, max tokens, batching, result caching.",
-    refs: { gsf: "Optimize the size of AI/ML models", rgesn: "Algorithms" },
-  },
-];
-
-// Rules that need a window of lines (e.g. something inside a loop)
-const windowRules = [
-  {
-    id: "GS-BE-002", severity: "medium", family: "Backend",
-    title: "Possible N+1: data access inside a loop",
-    files: BACKEND,
-    skipTests: true,
-    start: (l) => /^\s*(for\s*[\s(]|foreach\s*\(|while\s*\(|.*\.(forEach|map)\s*\(\s*(async\s*)?\(?)/.test(l),
-    inWindow: (l) => /\bawait\s+[\w.$]*\.(find\w*|query\w*|execute\w*|fetch\w*|save\w*|select\w*|load\w*|get\w*Async|first\w*|insert\w*|update\w*|delete\w*|upsert\w*)\s*\(|\bawait\s+(fetch|axios(\.\w+)?)\s*\(|\.(executeQuery|findOne|findById|findUnique|FirstOrDefault\w*|SingleOrDefault\w*)\s*\(|cursor\.execute\(|session\.(get|query)\(|requests\.(get|post|put|patch|delete)\(|\.objects\.(get|filter)\(|[rR]epository\.\w+\(/.test(l),
-    size: 6,
-    fix: "Batch the calls (IN query, eager loading/JOIN, bulk API, DataLoader) or cache results outside the loop.",
-    refs: { greenit: "Avoid queries in loops", rgesn: "Backend" },
-  },
-  {
-    id: "GS-BE-004", severity: "medium", family: "Backend",
-    title: "Busy wait / sleep-polling loop",
-    files: BACKEND,
-    skipTests: true,
-    start: (l) => /^\s*(while\s*\(\s*(true|1)\s*\)|while\s+True\s*:|for\s*\(\s*;\s*;\s*\)|loop\s*\{|for\s*\{)/.test(l),
-    inWindow: (l) => /\b(sleep|Sleep|delay|Delay|setTimeout|time\.sleep|Thread\.sleep|Task\.Delay|asyncio\.sleep)\s*\(/.test(l),
-    size: 15,
-    fix: "Use events, queues, webhooks or blocking waits instead of polling; if polling is unavoidable, use exponential backoff.",
-    refs: { greenit: "Avoid unnecessary processing", rgesn: "Backend" },
-  },
-];
-
-// Rules on whole file content
-const fileRules = [
-  {
-    id: "GS-INF-004", severity: "medium", family: "Hosting",
-    title: "Kubernetes workload without resource requests/limits",
-    files: YAML,
-    test: (txt) => {
-      const docs = txt.split(/^---\s*$/m);
-      return docs.some((d) => /^\s*kind:\s*(Deployment|StatefulSet|DaemonSet|Job|CronJob)\b/m.test(d) && /^\s*containers:/m.test(d) && !/^\s*resources:/m.test(d));
-    },
-    fix: "Set CPU/memory requests and limits from measured usage so nodes can be packed densely and right-sized.",
-    refs: { gsf: "Match utilization requirements of virtual machines (VMs)", rgesn: "Hosting" },
-  },
-  {
-    id: "GS-INF-005", severity: "low", family: "Hosting",
-    title: "Single-stage Dockerfile that builds and runs",
-    files: /(^|[\\/])(Dockerfile[^\\/]*|Containerfile)$|\.dockerfile$/i,
-    test: (txt) => (txt.match(/^\s*FROM\s/gim) || []).length === 1 && /(npm (ci|install)|yarn install|pnpm install|mvn |gradle |dotnet (build|publish)|pip install|go build|cargo build)/.test(txt),
-    fix: "Use a multi-stage build: compile in a builder stage, copy only the artefacts into a slim runtime stage.",
-    refs: { gsf: "Containerize your workloads", rgesn: "Hosting" },
-  },
-  {
-    id: "GS-CI-001", severity: "low", family: "Hosting",
-    title: "CI workflow installs dependencies without a cache",
-    files: /[\\/]\.github[\\/]workflows[\\/].+\.ya?ml$|\.gitlab-ci\.ya?ml$|azure-pipelines\.ya?ml$/i,
-    test: (txt) => /(npm (ci|install)|yarn|pnpm install|pip install|mvn |gradle |dotnet restore)/.test(txt) && !/(actions\/cache|cache:\s*['"]?(npm|yarn|pnpm|pip|maven|gradle)|^\s*cache:|Cache@2|cache-dependency-path)/m.test(txt),
-    fix: "Cache dependencies (actions/setup-* cache option, actions/cache, GitLab cache:) to avoid re-downloading on every run.",
-    refs: { greenit: "Optimise build and integration pipelines", rgesn: "Hosting" },
-  },
-  {
-    id: "GS-CI-002", severity: "low", family: "Hosting",
-    title: "GitHub workflow without concurrency cancel or path filters",
-    files: /[\\/]\.github[\\/]workflows[\\/].+\.ya?ml$/i,
-    test: (txt) => /^on:|^"on":|^'on':/m.test(txt) && /\bpush\b|pull_request/.test(txt) && !/cancel-in-progress:\s*true/.test(txt) && !/^\s*paths(-ignore)?:/m.test(txt),
-    fix: "Add `concurrency: { group: ${{ github.workflow }}-${{ github.ref }}, cancel-in-progress: true }` and paths filters so redundant runs are skipped.",
-    refs: { greenit: "Optimise build and integration pipelines", rgesn: "Hosting" },
-  },
-];
-
-// Asset rules (based on size/extension, not content)
 const KB = 1024;
-const assetRules = [
-  {
-    id: "GS-AS-001", family: "Contents", title: "Heavy image file",
-    test: (f, size) => /\.(png|jpe?g|webp|avif|bmp|tiff?)$/i.test(f) && size > 300 * KB,
-    severityOf: (f, size) => (size > 2048 * KB ? "high" : "medium"),
-    fix: "Resize to the displayed dimensions and compress; serve responsive sizes (srcset).",
-    refs: { gsf: "Serve images in modern formats", greenit: "Resize and compress images", rgesn: "Contents" },
-  },
-  {
-    id: "GS-AS-002", family: "Contents", title: "Legacy image format (PNG/JPEG/BMP) over 100 KB",
-    test: (f, size) => /\.(png|jpe?g|bmp)$/i.test(f) && size > 100 * KB,
-    severityOf: () => "low",
-    fix: "Convert to WebP or AVIF (keep SVG for icons and illustrations).",
-    refs: { gsf: "Serve images in modern formats", rgesn: "Contents" },
-  },
-  {
-    id: "GS-AS-003", family: "Contents", title: "Animated GIF file",
-    test: (f, size) => /\.gif$/i.test(f) && size > 50 * KB,
-    severityOf: () => "medium",
-    fix: "Replace with a short MP4/WebM or a static image.",
-    refs: { gsf: "Deprecate GIFs for animated content", rgesn: "Contents" },
-  },
-  {
-    id: "GS-AS-004", family: "Frontend", title: "Font in TTF/OTF/EOT format",
-    test: (f) => /\.(ttf|otf|eot)$/i.test(f),
-    severityOf: () => "low",
-    fix: "Serve WOFF2 only, subset to the glyphs you need, and limit the number of weights.",
-    refs: { greenit: "Prefer system fonts, limit custom fonts", rgesn: "Frontend" },
-  },
-  {
-    id: "GS-AS-005", family: "Contents", title: "Video/audio file committed to the repository",
-    test: (f, size) => /\.(mp4|mov|avi|mkv|webm|wav|mp3|flac)$/i.test(f) && size > 1024 * KB,
-    severityOf: (f, size) => (size > 10240 * KB ? "high" : "medium"),
-    fix: "Compress (H.264/AV1 at a sensible bitrate), offer lower resolutions, or question whether the media is needed.",
-    refs: { greenit: "Adapt media quality to context", rgesn: "Contents" },
-  },
-];
+const IS_TEST = /(^|[\\/])(tests?|__tests__|spec|specs|e2e|fixtures?|mocks?)([\\/])|\.(test|spec)\.[a-z]+$/i;
+const SEVERITIES = new Set(["high", "medium", "low", "info"]);
 
-const HEAVY_DEPS = {
-  moment: "dayjs or date-fns (or Intl/Temporal)",
-  jquery: "native DOM APIs",
-  lodash: "lodash-es with per-function imports, or native JS",
-  underscore: "native JS",
-  request: "native fetch",
-  "core-js": "targeted polyfills based on a modern browserslist",
-  bluebird: "native Promise",
-  "aws-sdk": "modular @aws-sdk/client-* v3 packages",
-};
+// --rules FILE swaps the referential; it is removed from args so it is not read as a path.
+const rawArgs = process.argv.slice(2);
+const rulesIdx = rawArgs.indexOf("--rules");
+const RULES_FILE = rulesIdx >= 0
+  ? path.resolve(rawArgs[rulesIdx + 1] || "")
+  : fileURLToPath(new URL("../references/rules.yaml", import.meta.url));
+const args = rulesIdx >= 0 ? rawArgs.filter((_, i) => i !== rulesIdx && i !== rulesIdx + 1) : rawArgs;
+
+function loadRules(file) {
+  const name = path.basename(file);
+  const doc = parseYaml(fs.readFileSync(file, "utf8"), name);
+  if (!doc || typeof doc !== "object" || !Array.isArray(doc.rules)) throw new Error(`${name}: expected a top-level "rules" list`);
+  const sets = doc.file_sets || {};
+  const out = { all: [], line: [], window: [], file: [], asset: [], repo: [], heavy: [], depCount: [] };
+  const seen = new Set();
+
+  doc.rules.forEach((r, idx) => {
+    const bad = (msg) => { throw new Error(`${name}: rule ${r && r.id ? r.id : "#" + (idx + 1)}: ${msg}`); };
+    if (!r || typeof r !== "object") bad("must be a mapping");
+    for (const k of ["id", "type", "severity", "family", "title", "fix"]) if (typeof r[k] !== "string" || !r[k]) bad(`"${k}" is required`);
+    if (!SEVERITIES.has(r.severity)) bad(`severity must be one of ${[...SEVERITIES].join(", ")}`);
+    if (seen.has(r.id)) bad("duplicate id");
+    seen.add(r.id);
+
+    const flagSet = (...parts) => [...new Set(parts.join(""))].join("");
+    const rx = (p, extra = "") => {
+      let src, flags;
+      if (typeof p === "string") { src = p; flags = flagSet(r.flags || "", extra); }
+      else if (p && typeof p.regex === "string") { src = p.regex; flags = flagSet(p.flags || "", extra); }
+      else bad("a pattern must be a string or { regex, flags }");
+      try { return new RegExp(src, flags); } catch (e) { return bad(`invalid regex ${JSON.stringify(src)}: ${e.message}`); }
+    };
+    const list = (v, field, required) => {
+      const a = v == null ? [] : Array.isArray(v) ? v : [v];
+      if (required && !a.length) bad(`"${field}" is required`);
+      return a.map((p) => rx(p));
+    };
+    const filesRe = () => {
+      let s = r.files;
+      if (typeof s !== "string") bad('"files" is required');
+      if (s.startsWith("@")) { s = sets[s.slice(1)]; if (typeof s !== "string") bad(`unknown file set ${r.files}`); }
+      try { return new RegExp(s, "i"); } catch (e) { return bad(`invalid "files" regex: ${e.message}`); }
+    };
+    const num = (v, field) => { if (typeof v !== "number" || Number.isNaN(v)) bad(`"${field}" must be a number`); return v; };
+    const sev = (v) => { if (!SEVERITIES.has(v)) bad(`invalid severity ${JSON.stringify(v)}`); return v; };
+
+    const base = { id: r.id, type: r.type, severity: r.severity, family: r.family, title: r.title, fix: r.fix, refs: r.refs };
+    let rule;
+
+    switch (r.type) {
+      case "line": {
+        const match = list(r.match, "match");
+        const exclude = list(r.exclude, "exclude");
+        let number = null;
+        if (r.number) {
+          const re = rx(r.number.regex);
+          if (new RegExp(re.source + "|").exec("").length < 2) bad('"number.regex" needs a capture group for the number');
+          number = {
+            re, below: num(r.number.below, "number.below"),
+            escalate: (r.number.escalate || []).map((e) => ({ below: num(e.below, "escalate.below"), severity: sev(e.severity) })).sort((a, b) => a.below - b.below),
+          };
+        }
+        if (!match.length && !number) bad('needs "match" or "number"');
+        const value = (l) => { const m = l.match(number.re); return m ? Number(m[1].replace(/_/g, "")) : null; };
+        rule = {
+          ...base, files: filesRe(), skipTests: !!r.skip_tests,
+          test: (l) => {
+            if (match.length && !match.some((x) => x.test(l))) return false;
+            if (exclude.some((x) => x.test(l))) return false;
+            if (!number) return true;
+            const v = value(l);
+            return v !== null && v < number.below;
+          },
+          severityOf: number && number.escalate.length ? (l) => { const v = value(l); return (number.escalate.find((e) => v < e.below) || {}).severity; } : undefined,
+        };
+        out.line.push(rule);
+        break;
+      }
+      case "window": {
+        const start = list(r.start, "start", true), inWindow = list(r.in_window, "in_window", true);
+        rule = {
+          ...base, files: filesRe(), skipTests: !!r.skip_tests, size: num(r.size, "size"),
+          start: (l) => start.some((x) => x.test(l)), inWindow: (l) => inWindow.some((x) => x.test(l)),
+        };
+        out.window.push(rule);
+        break;
+      }
+      case "file": {
+        const require = list(r.require, "require"), forbid = list(r.forbid, "forbid");
+        const split = r.split ? rx(r.split, "m") : null;
+        const count = r.count ? { re: rx({ regex: r.count.regex, flags: r.count.flags || "" }, "g"), equals: num(r.count.equals, "count.equals") } : null;
+        if (!require.length && !count) bad('needs "require" or "count"');
+        rule = {
+          ...base, files: filesRe(), skipTests: !!r.skip_tests,
+          test: (txt) => (split ? txt.split(split) : [txt]).some((c) =>
+            require.every((x) => x.test(c)) && !forbid.some((x) => x.test(c)) && (!count || (c.match(count.re) || []).length === count.equals)),
+        };
+        out.file.push(rule);
+        break;
+      }
+      case "asset": {
+        const files = filesRe();
+        const min = r.larger_than_kb == null ? null : num(r.larger_than_kb, "larger_than_kb");
+        const escalate = (r.escalate || []).map((e) => ({ above: num(e.above_kb, "escalate.above_kb"), severity: sev(e.severity) })).sort((a, b) => b.above - a.above);
+        rule = {
+          ...base, varies: escalate.length > 0,
+          test: (f, size) => files.test(f) && (min === null || size > min * KB),
+          severityOf: (f, size) => (escalate.find((e) => size > e.above * KB) || {}).severity || r.severity,
+        };
+        out.asset.push(rule);
+        break;
+      }
+      case "repo": {
+        rule = { ...base, files: filesRe(), trigger: rx(r.trigger), absent: rx(r.absent), evidence: r.evidence };
+        out.repo.push(rule);
+        break;
+      }
+      case "heavy_dependency": {
+        if (!r.packages || typeof r.packages !== "object" || !Object.keys(r.packages).length) bad('"packages" is required');
+        if (typeof r.manifest !== "string") bad('"manifest" is required');
+        rule = { ...base, manifest: r.manifest, section: r.section || "dependencies", packages: r.packages };
+        out.heavy.push(rule);
+        break;
+      }
+      case "dependency_count": {
+        if (typeof r.manifest !== "string") bad('"manifest" is required');
+        rule = { ...base, manifest: r.manifest, section: r.section || "dependencies", max: num(r.max, "max") };
+        out.depCount.push(rule);
+        break;
+      }
+      default:
+        bad(`unknown type ${JSON.stringify(r.type)}`);
+    }
+    out.all.push(rule);
+  });
+  return out;
+}
+
+let RULES;
+try {
+  RULES = loadRules(RULES_FILE);
+} catch (e) {
+  console.error(`green-scan: cannot load rules (${RULES_FILE}): ${e.message}`);
+  process.exit(args.includes("--hook") ? 0 : 2); // a broken referential must never break an agent's edit
+}
 
 // ---------------------------------------------------------------------------
 // Walking
@@ -342,7 +228,7 @@ function scanFile(file, root, findings) {
   let size = 0;
   try { size = fs.statSync(file).size; } catch { return; }
 
-  for (const r of assetRules) {
+  for (const r of RULES.asset) {
     if (r.test(file, size)) findings.push(makeFinding(r, file, root, undefined, `${Math.round(size / KB)} KB`, r.severityOf(file, size)));
   }
   if (BINARY.test(file) || size > MAX_TEXT_SIZE) return;
@@ -353,7 +239,7 @@ function scanFile(file, root, findings) {
   if (/\.min\.(js|css)$/i.test(file)) return;
   const lines = txt.split(/\r?\n/);
 
-  for (const r of lineRules) {
+  for (const r of RULES.line) {
     if (!r.files.test(file) || (r.skipTests && isTest)) continue;
     lines.forEach((l, i) => {
       if (l.length > 2000) return;
@@ -362,7 +248,7 @@ function scanFile(file, root, findings) {
     });
   }
 
-  for (const r of windowRules) {
+  for (const r of RULES.window) {
     if (!r.files.test(file) || (r.skipTests && isTest)) continue;
     const reported = new Set();
     lines.forEach((l, i) => {
@@ -377,30 +263,29 @@ function scanFile(file, root, findings) {
     });
   }
 
-  for (const r of fileRules) {
+  for (const r of RULES.file) {
     if (!r.files.test(file) || /green-scan-ignore-file/.test(txt)) continue;
     if (r.test(txt)) findings.push(makeFinding(r, file, root, undefined, undefined));
   }
 
-  if (path.basename(file) === "package.json" && !rel.includes("node_modules")) {
+  const base = path.basename(file);
+  const heavy = RULES.heavy.filter((r) => r.manifest === base);
+  const counts = RULES.depCount.filter((r) => r.manifest === base);
+  if ((heavy.length || counts.length) && !rel.includes("node_modules")) {
     try {
       const pkg = JSON.parse(txt);
-      const deps = Object.assign({}, pkg.dependencies || {});
-      for (const [dep, alt] of Object.entries(HEAVY_DEPS)) {
-        if (deps[dep]) {
-          findings.push(makeFinding({
-            id: "GS-DEP-001", severity: "medium", family: "Frontend", title: `Heavy dependency: ${dep}`,
-            fix: `Consider ${alt}.`, refs: { gsf: "Remove unused assets", greenit: "Use only the needed parts of libraries", rgesn: "Frontend" },
-          }, file, root, undefined, `"${dep}": "${deps[dep]}"`));
+      for (const r of heavy) {
+        const deps = pkg[r.section] || {};
+        for (const [dep, alt] of Object.entries(r.packages)) {
+          if (deps[dep]) {
+            findings.push(makeFinding({ ...r, title: `${r.title}: ${dep}`, fix: r.fix.replace("{alternative}", alt) },
+              file, root, undefined, `"${dep}": "${deps[dep]}"`));
+          }
         }
       }
-      const n = Object.keys(deps).length;
-      if (n > 60) {
-        findings.push(makeFinding({
-          id: "GS-DEP-002", severity: "low", family: "Architecture", title: `Large number of runtime dependencies (${n})`,
-          fix: "Remove unused dependencies (depcheck/knip), merge overlapping ones, move build-only ones to devDependencies.",
-          refs: { gsf: "Remove unused assets", rgesn: "Architecture" },
-        }, file, root, undefined, `${n} dependencies`));
+      for (const r of counts) {
+        const n = Object.keys(pkg[r.section] || {}).length;
+        if (n > r.max) findings.push(makeFinding({ ...r, title: `${r.title} (${n})` }, file, root, undefined, `${n} dependencies`));
       }
     } catch { /* ignore invalid json */ }
   }
@@ -408,27 +293,19 @@ function scanFile(file, root, findings) {
 
 // Repo-level checks that need several files at once
 function repoChecks(files, root, findings) {
-  const read = (f) => { try { return fs.statSync(f).size < MAX_TEXT_SIZE ? fs.readFileSync(f, "utf8") : ""; } catch { return ""; } };
-  const tfFiles = files.filter((f) => /\.tf$/.test(f));
-  const tf = tfFiles.map(read).join("\n");
-  const bucketFile = tfFiles.find((f) => /resource\s+"aws_s3_bucket"/.test(read(f)));
-  if (bucketFile && !/aws_s3_bucket_lifecycle_configuration|lifecycle_rule/.test(tf)) {
-    findings.push(makeFinding({
-      id: "GS-INF-006", severity: "low", family: "Hosting", title: "S3 bucket(s) without lifecycle / retention rules",
-      fix: "Add lifecycle rules: expire temporary data, move cold data to cheaper storage classes, cap version history.",
-      refs: { gsf: "Set storage retention policies", rgesn: "Hosting" },
-    }, bucketFile, root, undefined, "aws_s3_bucket"));
-  }
-  const REPLICAS = /^\s*replicas:\s*([3-9]|\d{2,})\s*$/m;
-  const yamlFiles = files.filter((f) => YAML.test(f));
-  const yamls = yamlFiles.map(read).join("\n---\n");
-  const replicaFile = yamlFiles.find((f) => REPLICAS.test(read(f)));
-  if (replicaFile && !/HorizontalPodAutoscaler|ScaledObject|VerticalPodAutoscaler/.test(yamls)) {
-    findings.push(makeFinding({
-      id: "GS-INF-007", severity: "medium", family: "Hosting", title: "Fixed replica count with no autoscaler",
-      fix: "Add an HPA/KEDA ScaledObject so capacity follows load, and scale non-production environments down outside working hours.",
-      refs: { gsf: "Scale infrastructure with user load", rgesn: "Hosting" },
-    }, replicaFile, root, undefined, "replicas >= 3"));
+  const cache = new Map();
+  const read = (f) => {
+    if (!cache.has(f)) {
+      let t = "";
+      try { t = fs.statSync(f).size < MAX_TEXT_SIZE ? fs.readFileSync(f, "utf8") : ""; } catch { /* unreadable */ }
+      cache.set(f, t);
+    }
+    return cache.get(f);
+  };
+  for (const r of RULES.repo) {
+    const matching = files.filter((f) => r.files.test(f));
+    const hit = matching.find((f) => r.trigger.test(read(f)));
+    if (hit && !r.absent.test(matching.map(read).join("\n"))) findings.push(makeFinding(r, hit, root, undefined, r.evidence));
   }
 }
 
@@ -568,13 +445,10 @@ function runHook() {
 // CLI
 // ---------------------------------------------------------------------------
 
-const args = process.argv.slice(2);
 if (args.includes("--hook")) {
   runHook();
 } else if (args.includes("--list-rules")) {
-  const all = [...lineRules, ...windowRules, ...fileRules, ...assetRules.map((r) => ({ ...r, severity: "varies" }))];
-  for (const r of all) console.log(`${r.id}\t${r.severity}\t${r.family}\t${r.title}`);
-  console.log("GS-DEP-001\tmedium\tFrontend\tHeavy dependency\nGS-DEP-002\tlow\tArchitecture\tLarge number of runtime dependencies\nGS-INF-006\tlow\tHosting\tS3 bucket without lifecycle rules\nGS-INF-007\tmedium\tHosting\tFixed replica count with no autoscaler");
+  for (const r of RULES.all) console.log(`${r.id}\t${r.varies || r.severityOf ? "varies" : r.severity}\t${r.family}\t${r.title}`);
 } else {
   const json = args.includes("--json");
   const fi = args.indexOf("--files");

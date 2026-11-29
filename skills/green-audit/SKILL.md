@@ -51,7 +51,10 @@ node "<skill-dir>/scripts/green-scan.mjs" <scope>
 ```
 
 The human-readable output gives counts by rule and the first occurrences. Use the JSON for
-details. `node .../green-scan.mjs --list-rules` lists every rule.
+details. `node .../green-scan.mjs --list-rules` lists every rule. The rules live in
+`references/rules.yaml` (patterns, thresholds, severities, fixes and GSF/GreenIT/RGESN references);
+if the user wants to tune or add a rule, edit that file (its header documents the format) instead
+of the script, and re-run with `--rules <file>` to try a variant.
 
 ### 3. Manual review against the checklist
 

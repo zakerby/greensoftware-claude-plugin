@@ -92,10 +92,20 @@ event field names. Plugin hooks in Codex only apply to manually installed deskto
 node skills/green-audit/scripts/green-scan.mjs .            # summary
 node skills/green-audit/scripts/green-scan.mjs . --json     # JSON for CI
 node skills/green-audit/scripts/green-scan.mjs --list-rules
+node skills/green-audit/scripts/green-scan.mjs . --rules my-rules.yaml   # your own rule referential
 ```
 
 Silence a deliberate exception with a `green-scan-ignore` comment on the line
 (`green-scan-ignore-file` for file-level rules).
+
+### Rules referential
+
+The scanner's rules are data, not code: `skills/green-audit/references/rules.yaml`. Each rule has an
+ID, severity, RGESN family, title, fix and references (GSF / GreenIT / RGESN), plus a `type`
+(`line`, `window`, `file`, `asset`, `repo`, `heavy_dependency`, `dependency_count`) and that type's
+patterns or thresholds. The header of the file documents the format. Edit it to tune a threshold,
+add a tracker domain or add a rule; copy it and pass `--rules` to use a team-specific set. The
+scanner validates the file when it loads it and names the rule and field of any error.
 
 ## Limits
 
