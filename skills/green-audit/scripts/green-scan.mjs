@@ -7,7 +7,8 @@
 //   node green-scan.mjs [dir]              human-readable summary of the whole repo
 //   node green-scan.mjs [dir] --json       JSON findings (used by the green-audit skill)
 //   node green-scan.mjs --files a.ts b.py  scan only these files (used by green-review)
-//   node green-scan.mjs --hook             read a Claude Code PostToolUse payload on stdin
+//   node green-scan.mjs --hook [--format claude|copilot|codex]
+//                                          read a PostToolUse payload on stdin (format auto-detected)
 //   node green-scan.mjs --list-rules       print the rule catalog
 
 import fs from "node:fs";
@@ -490,22 +491,58 @@ function scan(root, onlyFiles) {
 }
 
 // ---------------------------------------------------------------------------
-// Hook mode: Claude Code PostToolUse payload on stdin
+// Hook mode: PostToolUse-style payload on stdin. Understands Claude Code, GitHub Copilot
+// (camelCase and VS Code-compatible snake_case) and Codex payloads; the output format is picked
+// from --format claude|copilot|codex or auto-detected from the payload.
 // ---------------------------------------------------------------------------
+
+function detectFormat(p) {
+  if (p.turn_id) return "codex";
+  if (p.toolName !== undefined || p.tool_result !== undefined || p.toolResult !== undefined) return "copilot";
+  return "claude";
+}
+
+function parseMaybeJson(v) {
+  if (typeof v !== "string") return v;
+  try { return JSON.parse(v); } catch { return v; }
+}
+
+// Files touched by the tool call, plus the text the call added (to report only new signals).
+function touched(p) {
+  const raw = parseMaybeJson(p.tool_input ?? p.toolArgs ?? {});
+  const files = [];
+  const added = [];
+  if (typeof raw === "string") { // e.g. a bare apply_patch body
+    collectPatch(raw, files, added);
+  } else if (raw && typeof raw === "object") {
+    for (const k of ["file_path", "path", "filePath", "notebook_path"]) if (typeof raw[k] === "string") files.push(raw[k]);
+    for (const k of ["new_string", "new_str", "newText", "file_text", "content"]) if (typeof raw[k] === "string") added.push(raw[k]);
+    if (Array.isArray(raw.edits)) for (const e of raw.edits) for (const k of ["new_string", "newText"]) if (typeof e?.[k] === "string") added.push(e[k]);
+    if (typeof raw.command === "string" && /\*\*\* (Add|Update) File:/.test(raw.command)) collectPatch(raw.command, files, added);
+  }
+  return { files, added };
+}
+
+function collectPatch(text, files, added) {
+  for (const m of text.matchAll(/^\*\*\* (?:Add|Update) File:\s*(.+?)\s*$/gm)) files.push(m[1]);
+  for (const l of text.split(/\r?\n/)) if (l.startsWith("+") && !l.startsWith("+++")) added.push(l.slice(1));
+}
 
 function runHook() {
   let raw = "";
   try { raw = fs.readFileSync(0, "utf8"); } catch { process.exit(0); }
   let payload;
   try { payload = JSON.parse(raw); } catch { process.exit(0); }
-  const file = payload?.tool_input?.file_path || payload?.tool_input?.notebook_path;
-  if (!file || !fs.existsSync(file)) process.exit(0);
-  const root = process.env.CLAUDE_PROJECT_DIR || payload.cwd || path.dirname(file);
-  const res = scan(root, [file]);
-  // For Edit/MultiEdit, only report what the edit itself introduced, so legacy files do not
-  // repeat the same warnings on every change. Write (new or rewritten file) reports everything.
-  const ti = payload.tool_input || {};
-  const added = [ti.new_string, ...(Array.isArray(ti.edits) ? ti.edits.map((e) => e.new_string) : [])].filter((x) => typeof x === "string");
+  const fmtArg = args.indexOf("--format");
+  const format = fmtArg >= 0 ? args[fmtArg + 1] : detectFormat(payload);
+  const cwd = payload.cwd || process.cwd();
+  const { files: rawFiles, added } = touched(payload);
+  const files = [...new Set(rawFiles.map((f) => path.resolve(cwd, f)))].filter((f) => fs.existsSync(f));
+  if (!files.length) process.exit(0);
+  const root = process.env.CLAUDE_PROJECT_DIR || cwd;
+  const res = scan(root, files);
+  // For edits, only report what the edit itself introduced, so legacy files do not repeat the
+  // same warnings on every change. A whole-file write (no added text known) reports everything.
   let relevant = res.findings.filter((f) => f.severity !== "info");
   if (added.length) {
     const addedText = added.join("\n");
@@ -513,17 +550,17 @@ function runHook() {
   }
   if (!relevant.length) process.exit(0);
 
-  const strict = /^(1|true|yes)$/i.test(process.env.CLAUDE_PLUGIN_OPTION_STRICT_HOOK || "");
+  const strict = /^(1|true|yes)$/i.test(process.env.GREENSOFT_STRICT_HOOK || process.env.CLAUDE_PLUGIN_OPTION_STRICT_HOOK || "");
   const lines = relevant.slice(0, 8).map((f) => `- [${f.severity}] ${f.rule} ${f.title} at ${f.file}${f.line ? ":" + f.line : ""} → ${f.fix}`);
   const msg = `green-software: the edited file has ${relevant.length} green anti-pattern signal(s):\n${lines.join("\n")}\n` +
     `Fix them if they are in scope of the current task, or keep going and mention them to the user. Add a "green-scan-ignore" comment on a line that is a deliberate exception.`;
 
   const hasHigh = relevant.some((f) => f.severity === "high");
-  if (strict && hasHigh) {
-    process.stdout.write(JSON.stringify({ decision: "block", reason: msg }));
-  } else {
-    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: msg } }));
-  }
+  let out;
+  if (format === "copilot") out = { additionalContext: msg }; // postToolUse cannot block in Copilot
+  else if (strict && hasHigh) out = { decision: "block", reason: msg }; // Claude Code and Codex
+  else out = { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: msg } };
+  process.stdout.write(JSON.stringify(out));
   process.exit(0);
 }
 

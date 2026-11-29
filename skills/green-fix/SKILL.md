@@ -6,15 +6,17 @@ argument-hint: "[GB-xxx | P1 | quick-wins | family name]"
 
 # Green fix
 
-Apply remediations from `${user_config.report_dir}/backlog.json`, keeping each change small,
+> **Paths.** `<skill-dir>` is the directory containing this `SKILL.md`; resolve bundled files relative to it. `<report_dir>` is the report directory: `.green/` unless the user (or the `GREENSOFT_REPORT_DIR` environment variable, or the Claude Code plugin option `report_dir`) says otherwise.
+
+Apply remediations from `<report_dir>/backlog.json`, keeping each change small,
 reviewable and verified.
 
 ## Before starting
 
-1. Read `${user_config.report_dir}/backlog.json`. If it does not exist, tell the user and offer to
+1. Read `<report_dir>/backlog.json`. If it does not exist, tell the user and offer to
    run `green-audit` first (or, for a single obvious issue they named, fix it directly and say no
    backlog was updated).
-2. Select items from `$ARGUMENTS`:
+2. Select items from the argument the user passed:
    - `GB-xxx` (one or several IDs) → those items
    - `P1` / `P2` / `P3` → items with that priority and `status: "todo"`
    - `quick-wins` → `todo` items with impact `high`/`medium` and effort `S`
@@ -35,7 +37,7 @@ reviewable and verified.
    compression in the server, a bundler option, a k8s resource block).
 3. **Verify**:
    - run the scanner on the changed files:
-     `node "${CLAUDE_PLUGIN_ROOT}/scripts/green-scan.mjs" --files <changed files>`
+     `node "<skill-dir>/../green-audit/scripts/green-scan.mjs" --files <changed files>`
    - run the project's tests, linter and build if they exist and are reasonably fast
    - when relevant, measure before/after (bundle size from the build output, image bytes, number
      of queries in a test log, image size with `docker image ls`) and record the numbers

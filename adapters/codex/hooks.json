@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "apply_patch|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node .agents/skills/green-audit/scripts/green-scan.mjs --hook --format codex",
+            "statusMessage": "Checking green anti-patterns",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

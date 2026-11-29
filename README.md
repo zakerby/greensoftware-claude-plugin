@@ -1,4 +1,4 @@
-# GreenSoft — a Claude Code plugin for green software practices
+# GreenSoft — green software practices for AI coding agents
 
 Audit a codebase against green software practices, then fix, review and measure.
 
@@ -19,13 +19,13 @@ kind of organisation-level reporting.
 
 | Component | Name | What it does |
 |---|---|---|
-| Skill | `/greensoft:green-audit [path]` | Static scan + manual review against a 60-item checklist; writes a scored report (maturity 0–3 per family) and a prioritised `backlog.json` |
+| Skill | `/greensoft:green-audit [path]` (`/green-audit` outside Claude Code) | Static scan + manual review against a 60-item checklist; writes a scored report (maturity 0–3 per family) and a prioritised `backlog.json` |
 | Skill | `/greensoft:green-fix [GB-xxx\|P1\|quick-wins\|family]` | Works through the backlog one small, verified change at a time and records before/after |
 | Skill | `/greensoft:green-review [base\|PR#]` | Reviews a diff/PR for green regressions only |
 | Skill | `/greensoft:green-measure [functional unit]` | Builds an SCI baseline with explicit assumptions and wires repeatable measurement into CI |
 | Agent | `green-auditor` | Read-only sub-auditor used to audit large repos area by area in parallel |
-| Hook | PostToolUse on Write/Edit | Runs the scanner on every file Claude edits and tells Claude about new anti-patterns (warn mode), or sends high-severity ones back to be fixed (strict mode) |
-| Script | `scripts/green-scan.mjs` | Dependency-free Node scanner (~30 rules: images, GIFs, fonts, autoplay, polling, trackers, heavy libs, `SELECT *`, N+1, busy waits, debug logs, Docker images, k8s resources/autoscaling, every-minute crons, CI caching, S3 lifecycle, AI usage) |
+| Hook | PostToolUse on file edits (Claude Code, Copilot, Codex, Pi) | Runs the scanner on every file the agent edits and tells it about new anti-patterns (warn mode), or sends high-severity ones back to be fixed (strict mode) |
+| Script | `skills/green-audit/scripts/green-scan.mjs` | Dependency-free Node scanner (~30 rules: images, GIFs, fonts, autoplay, polling, trackers, heavy libs, `SELECT *`, N+1, busy waits, debug logs, Docker images, k8s resources/autoscaling, every-minute crons, CI caching, S3 lifecycle, AI usage) |
 
 Outputs go to `.green/` at the project root (configurable):
 
@@ -39,17 +39,37 @@ Outputs go to `.green/` at the project root (configurable):
 
 ## Install
 
-From a local clone:
+The skills follow the open **Agent Skills** format (`SKILL.md` + `scripts/` + `references/`), so the
+same files run on Claude Code, GitHub Copilot, Codex, Antigravity and Pi. Only hooks, subagents and
+packaging differ per harness.
+
+| Harness | Skills | Packaged install | Edit hook | Subagent |
+|---|---|---|---|---|
+| **Claude Code** | yes | `claude plugin marketplace add ./greensoft` then `claude plugin install greensoft@greensoft` (or `claude --plugin-dir ./plugins/greensoft`) | bundled (`hooks/hooks.json`) | `agents/green-auditor.md` |
+| **GitHub Copilot** (CLI, VS Code, cloud agent) | yes | `copilot plugin marketplace add ./greensoft` then `copilot plugin install greensoft@greensoft` (reads `.claude-plugin/`) | `adapters/copilot/greensoft.json` → `.github/hooks/` (warn only; Copilot `postToolUse` cannot block) | `agents/green-auditor.md` is picked up as a plugin agent |
+| **Codex** | yes | `codex plugin marketplace add ./greensoft` (reads `.agents/plugins/marketplace.json`) | `adapters/codex/hooks.json` → `.codex/hooks.json` (needs `/hooks` review) | `adapters/codex/green-auditor.toml` → `.codex/agents/` |
+| **Antigravity** | yes | `node plugins/greensoft/scripts/install.mjs --target antigravity` | none (not wired up) | none; the skill reviews areas sequentially |
+| **Pi** | yes | `node plugins/greensoft/scripts/install.mjs --target pi` | `adapters/pi/greensoft.ts` → `.pi/extensions/` (experimental) | none (Pi has no native subagents); sequential |
+
+Any harness can also use the installer, which just copies the skill folders to the right place
+(`--global` for the user profile, `--dest DIR` for a custom folder):
 
 ```bash
-claude plugin marketplace add ./greensoft
-claude plugin install greensoft@greensoft
+node plugins/greensoft/scripts/install.mjs --target agents|codex|copilot|antigravity|pi|claude [--global]
 ```
 
-Or push this folder to a Git repository and run `/plugin marketplace add <owner>/<repo>` inside
-Claude Code. To try it without installing: `claude --plugin-dir ./greensoft/plugins/greensoft`.
+Skills are then invoked by each harness's own mechanism: `/greensoft:green-audit` in Claude Code,
+`/green-audit` or `/skill:green-audit` elsewhere, or just ask for a green audit and the agent picks
+the skill from its description.
 
-Requires Node.js (already present wherever Claude Code runs).
+Requires Node.js (the scanner and installer have no other dependency).
+
+**Status of the non-Claude adapters.** They were written from each vendor's documentation and the
+hook payload handling is tested with sample payloads, but they have not been run inside the real
+Copilot, Codex, Antigravity or Pi. Known open points: whether Copilot expands a plugin root
+variable inside plugin hook commands (the adapter uses project-relative paths instead); how Codex
+reports file paths for `apply_patch` (the scanner parses the patch text); the Pi `write`/`edit`
+event field names. Plugin hooks in Codex only apply to manually installed desktop plugins.
 
 ### Options
 
@@ -69,9 +89,9 @@ Requires Node.js (already present wherever Claude Code runs).
 ## Using the scanner on its own
 
 ```bash
-node plugins/greensoft/scripts/green-scan.mjs .            # summary
-node plugins/greensoft/scripts/green-scan.mjs . --json     # JSON for CI
-node plugins/greensoft/scripts/green-scan.mjs --list-rules
+node plugins/greensoft/skills/green-audit/scripts/green-scan.mjs .            # summary
+node plugins/greensoft/skills/green-audit/scripts/green-scan.mjs . --json     # JSON for CI
+node plugins/greensoft/skills/green-audit/scripts/green-scan.mjs --list-rules
 ```
 
 Silence a deliberate exception with a `green-scan-ignore` comment on the line

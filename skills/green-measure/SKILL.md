@@ -6,6 +6,8 @@ argument-hint: "[functional unit, e.g. 'per API request']"
 
 # Green measure
 
+> **Paths.** `<skill-dir>` is the directory containing this `SKILL.md`; resolve bundled files relative to it. `<report_dir>` is the report directory: `.green/` unless the user (or the `GREENSOFT_REPORT_DIR` environment variable, or the Claude Code plugin option `report_dir`) says otherwise.
+
 Without measurement, green work is guesswork. This skill produces a first **SCI baseline** with
 explicit assumptions, and a way to re-measure it over time.
 
@@ -24,7 +26,7 @@ training and inference).
 
 ## Steps
 
-1. **Pick the functional unit (R)** with the user, from `$ARGUMENTS` or by proposing one that
+1. **Pick the functional unit (R)** with the user, from the user's argument or by proposing one that
    matches the service type: page view (web), API request, active user/day (SaaS),
    job run (batch), inference or 1k tokens (AI), CI pipeline run (dev tooling). Get or estimate the
    volume of R over the window (logs, analytics, APM). Ask the user rather than inventing traffic.
@@ -45,7 +47,7 @@ training and inference).
    (https://www.boavizta.org/) or the provider's embodied figures, amortised over the hardware's
    expected lifetime and the share of it used.
 
-3. **Compute the baseline** and write `${user_config.report_dir}/sci-baseline.md`:
+3. **Compute the baseline** and write `<report_dir>/sci-baseline.md`:
    - functional unit, window, volume of R
    - each of E, I, M with value, unit, source and confidence (`measured` / `estimated` / `assumed`)
    - the SCI result with a low–high range when inputs are estimates
@@ -59,7 +61,7 @@ training and inference).
      (page weight, requests, EcoIndex grade) that fails on regression
    - bundle/asset budgets: `size-limit` or the framework's budget option
    - backend/jobs: CodeCarbon or Kepler/Scaphandre metrics exported to the existing monitoring
-   - an Impact Framework manifest (`${user_config.report_dir}/impact.yml`) that encodes the SCI
+   - an Impact Framework manifest (`<report_dir>/impact.yml`) that encodes the SCI
      pipeline so it can be recomputed with `if-run`. Check the current Impact Framework docs
      (https://if.greensoftware.foundation/) for the manifest syntax and plugin names before
      writing it, since they change between versions.
