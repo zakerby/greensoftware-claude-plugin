@@ -43,4 +43,4 @@ for (const name of fs.readdirSync(skillsSrc)) {
   console.log(`installed ${name} -> ${path.join(dest, name)}`);
 }
 console.log(`\nDone. The scanner is at ${path.join(dest, "green-audit/scripts/green-scan.mjs")}.`);
-console.log("Optional hook/agent templates for this harness are in plugins/greensoft/adapters/.");
+console.log("Optional hook/agent templates for this harness are in adapters/.");

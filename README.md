@@ -45,17 +45,17 @@ packaging differ per harness.
 
 | Harness | Skills | Packaged install | Edit hook | Subagent |
 |---|---|---|---|---|
-| **Claude Code** | yes | `claude plugin marketplace add ./greensoft` then `claude plugin install greensoft@greensoft` (or `claude --plugin-dir ./plugins/greensoft`) | bundled (`hooks/hooks.json`) | `agents/green-auditor.md` |
-| **GitHub Copilot** (CLI, VS Code, cloud agent) | yes | `copilot plugin marketplace add ./greensoft` then `copilot plugin install greensoft@greensoft` (reads `.claude-plugin/`) | `adapters/copilot/greensoft.json` → `.github/hooks/` (warn only; Copilot `postToolUse` cannot block) | `agents/green-auditor.md` is picked up as a plugin agent |
-| **Codex** | yes | `codex plugin marketplace add ./greensoft` (reads `.agents/plugins/marketplace.json`) | `adapters/codex/hooks.json` → `.codex/hooks.json` (needs `/hooks` review) | `adapters/codex/green-auditor.toml` → `.codex/agents/` |
-| **Antigravity** | yes | `node plugins/greensoft/scripts/install.mjs --target antigravity` | none (not wired up) | none; the skill reviews areas sequentially |
-| **Pi** | yes | `node plugins/greensoft/scripts/install.mjs --target pi` | `adapters/pi/greensoft.ts` → `.pi/extensions/` (experimental) | none (Pi has no native subagents); sequential |
+| **Claude Code** | yes | `claude plugin marketplace add .` then `claude plugin install greensoft@greensoft` (or `claude --plugin-dir .`) | bundled (`hooks/hooks.json`) | `agents/green-auditor.md` |
+| **GitHub Copilot** (CLI, VS Code, cloud agent) | yes | `copilot plugin marketplace add .` then `copilot plugin install greensoft@greensoft` (reads `.claude-plugin/`) | `adapters/copilot/greensoft.json` → `.github/hooks/` (warn only; Copilot `postToolUse` cannot block) | `agents/green-auditor.md` is picked up as a plugin agent |
+| **Codex** | yes | `codex plugin marketplace add .` (reads `.agents/plugins/marketplace.json`) | `adapters/codex/hooks.json` → `.codex/hooks.json` (needs `/hooks` review) | `adapters/codex/green-auditor.toml` → `.codex/agents/` |
+| **Antigravity** | yes | `node scripts/install.mjs --target antigravity` | none (not wired up) | none; the skill reviews areas sequentially |
+| **Pi** | yes | `node scripts/install.mjs --target pi` | `adapters/pi/greensoft.ts` → `.pi/extensions/` (experimental) | none (Pi has no native subagents); sequential |
 
 Any harness can also use the installer, which just copies the skill folders to the right place
 (`--global` for the user profile, `--dest DIR` for a custom folder):
 
 ```bash
-node plugins/greensoft/scripts/install.mjs --target agents|codex|copilot|antigravity|pi|claude [--global]
+node scripts/install.mjs --target agents|codex|copilot|antigravity|pi|claude [--global]
 ```
 
 Skills are then invoked by each harness's own mechanism: `/greensoft:green-audit` in Claude Code,
@@ -89,9 +89,9 @@ event field names. Plugin hooks in Codex only apply to manually installed deskto
 ## Using the scanner on its own
 
 ```bash
-node plugins/greensoft/skills/green-audit/scripts/green-scan.mjs .            # summary
-node plugins/greensoft/skills/green-audit/scripts/green-scan.mjs . --json     # JSON for CI
-node plugins/greensoft/skills/green-audit/scripts/green-scan.mjs --list-rules
+node skills/green-audit/scripts/green-scan.mjs .            # summary
+node skills/green-audit/scripts/green-scan.mjs . --json     # JSON for CI
+node skills/green-audit/scripts/green-scan.mjs --list-rules
 ```
 
 Silence a deliberate exception with a `green-scan-ignore` comment on the line
