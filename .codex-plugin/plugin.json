@@ -1,0 +1,8 @@
+{
+  "name": "greensoft",
+  "version": "0.1.0",
+  "description": "Audit a codebase against green software practices (Green Software Foundation, GreenIT.fr 115 web eco-design best practices, RGESN), then fix findings, review diffs and set up carbon measurement (SCI).",
+  "author": { "name": "Nicolas Kerdelhué" },
+  "license": "MIT",
+  "keywords": ["green-software", "sustainability", "eco-design", "sci", "rgesn", "greenit", "carbon"]
+}

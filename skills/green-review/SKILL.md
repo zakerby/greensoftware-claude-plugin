@@ -6,24 +6,26 @@ argument-hint: "[base branch or PR number, default: main]"
 
 # Green review
 
+> **Paths.** `<skill-dir>` is the directory containing this `SKILL.md`; resolve bundled files relative to it.
+
 Review only what changed. The goal is to stop new waste from entering the codebase, the same way
 a security review stops new vulnerabilities.
 
 ## Steps
 
 1. **Get the diff.**
-   - PR number in `$ARGUMENTS` and `gh` available → `gh pr diff <n>` and `gh pr view <n>`
+   - PR number given as the argument and `gh` available → `gh pr diff <n>` and `gh pr view <n>`
    - branch name → `git diff <branch>...HEAD`
    - nothing → `git diff main...HEAD` (or `master`), plus uncommitted changes (`git diff HEAD`)
    List changed files with `git diff --name-only <same range>`.
 
 2. **Scan changed files**:
-   `node "${CLAUDE_PLUGIN_ROOT}/scripts/green-scan.mjs" --files <changed files>`
+   `node "<skill-dir>/../green-audit/scripts/green-scan.mjs" --files <changed files>`
    Keep only findings on lines the diff added or modified, plus file-level findings for new
    files. Pre-existing problems are out of scope; mention at most one line about them.
 
 3. **Read the diff** with the audit checklist families in mind
-   (`${CLAUDE_PLUGIN_ROOT}/skills/green-audit/references/checklist.md`). Look especially for:
+   (`<skill-dir>/../green-audit/references/checklist.md`). Look especially for:
    - new dependencies (size, whether an existing dependency already does it)
    - new or larger assets (images, videos, fonts); new third-party scripts or trackers
    - new endpoints without pagination, filtering, compression or caching

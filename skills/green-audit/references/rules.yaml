@@ -1,0 +1,520 @@
+# GreenSoft rule referential, read by scripts/green-scan.mjs.
+# Edit this file to add, tune or remove scanner rules; no JavaScript change is needed.
+# Use another file with:  node green-scan.mjs <dir> --rules my-rules.yaml
+#
+# Every rule needs: id, type, severity (high|medium|low|info), family, title, fix.
+#   family = RGESN 2024 family: Strategy, Specifications, Architecture, UX/UI, Contents,
+#            Frontend, Backend, Hosting, Algorithms
+#   refs   = where the practice comes from (optional): gsf = Green Software Foundation pattern
+#            (https://patterns.greensoftware.foundation), greenit = practice theme from
+#            "Écoconception web : les 115 bonnes pratiques", rgesn = RGESN family.
+#   files  = which files the rule looks at: "@name" (a file_sets entry below) or a regex on the
+#            full path (always case-insensitive).
+#   flags  = regex flags applied to every pattern of the rule. A pattern can also be written as
+#            { regex: '...', flags: '...' } to use its own flags.
+#   skip_tests: true ignores test/spec/fixture/mock files.
+#
+# Rule types:
+#   line        match: [regex...]   any of them matches a line ...
+#               exclude: [regex...] ... and none of these does
+#               number: { regex, below, escalate: [{ below, severity }] }
+#                                   alternative: the first capture group is a number that must be
+#                                   < below; escalate raises the severity for smaller values
+#   window      start: [regex...]   a line that opens a block (e.g. a loop) ...
+#               in_window: [regex...] ... and one of the next `size` lines matching one of these
+#   file        require: [regex...] whole file content (or each `split` chunk) must match all ...
+#               forbid: [regex...]  ... and none of these
+#               split: regex        optional: evaluate each chunk separately (e.g. YAML documents)
+#               count: { regex, flags, equals }  optional: number of matches must equal `equals`
+#   asset       larger_than_kb: N   by path and size, not content
+#               escalate: [{ above_kb, severity }]
+#   repo        trigger: regex      a file (among `files`) matching this ...
+#               absent: regex       ... while none of the `files` together contain this
+#               evidence: text      shown as the finding's snippet
+#   heavy_dependency   manifest, section, packages: { name: alternative }
+#   dependency_count   manifest, section, max
+#
+# Scanner findings are signals, not proof: the green-audit skill confirms each by reading the code.
+# A "green-scan-ignore" comment silences a line; "green-scan-ignore-file" a file-level rule.
+
+version: 1
+
+file_sets:
+  web_templates: '\.(html?|jsx|tsx|vue|svelte|astro|cshtml|razor|php|twig|erb|hbs|ejs|njk|liquid)$'
+  scripts: '\.(m?js|cjs|jsx|tsx?|vue|svelte)$'
+  backend: '\.(m?js|cjs|tsx?|py|java|kt|cs|php|go|rb|rs|scala)$'
+  code_and_sql: '\.(m?js|cjs|tsx?|py|java|kt|cs|php|go|rb|rs|scala|sql)$'
+  yaml: '\.ya?ml$'
+  config: '(\.(ya?ml|json|properties|toml|ini|env|conf)$)|(appsettings.*\.json$)'
+  web_and_styles: '\.(html?|css|scss|less|jsx|tsx|vue|svelte|astro|cshtml|php|twig)$'
+  dockerfile: '(^|[\\/])(Dockerfile[^\\/]*|Containerfile)$|\.dockerfile$'
+  ci_workflows: '[\\/]\.github[\\/]workflows[\\/].+\.ya?ml$|\.gitlab-ci\.ya?ml$|azure-pipelines\.ya?ml$'
+  github_workflows: '[\\/]\.github[\\/]workflows[\\/].+\.ya?ml$'
+  terraform: '\.tf$'
+
+rules:
+  # ----------------------------------------------------------------------- Frontend / UX
+  - id: GS-FE-001
+    type: line
+    severity: low
+    family: Frontend
+    title: Image without lazy loading
+    files: '@web_templates'
+    flags: i
+    match:
+      - '<img\b'
+    exclude:
+      - 'loading\s*='
+      - |-
+        fetchpriority\s*=\s*["']?high
+    fix: 'Add loading="lazy" (and explicit width/height) to below-the-fold images.'
+    refs:
+      gsf: Defer offscreen images
+      greenit: 'Images: load only what is displayed'
+      rgesn: Frontend
+
+  - id: GS-FE-002
+    type: line
+    severity: high
+    family: UX/UI
+    title: Video or audio that autoplays
+    files: '@web_templates'
+    match:
+      - regex: '<(video|audio)\b[^>]*\bautoplay\b'
+        flags: i
+      - '\bautoPlay\s*(=|:)\s*\{?\s*true'
+    fix: 'Remove autoplay; let the user start media. Use preload="none" or "metadata" and a poster image.'
+    refs:
+      greenit: Avoid autoplay of videos and sounds
+      rgesn: UX/UI
+
+  - id: GS-FE-003
+    type: line
+    severity: medium
+    family: Frontend
+    title: Short-interval polling with setInterval
+    files: '@scripts'
+    number:
+      regex: 'setInterval\s*\([\s\S]*?,\s*(\d[\d_]*)\s*\)'
+      below: 10000
+      escalate:
+        - below: 1000
+          severity: high
+    fix: 'Replace polling with push (WebSocket/SSE), or poll less often, back off when idle and stop when the tab is hidden (document.visibilityState).'
+    refs:
+      greenit: Avoid unnecessary requests / polling
+      rgesn: Frontend
+
+  - id: GS-FE-004
+    type: line
+    severity: low
+    family: Frontend
+    title: Remote web font (Google Fonts or similar)
+    files: '@web_and_styles'
+    flags: i
+    match:
+      - 'fonts\.(googleapis|gstatic)\.com|use\.typekit\.net|fonts\.bunny\.net'
+    fix: 'Prefer system fonts; otherwise self-host a subset WOFF2 with font-display: swap and limit weights/styles.'
+    refs:
+      greenit: Prefer system fonts, limit custom fonts
+      rgesn: Frontend
+
+  - id: GS-FE-005
+    type: line
+    severity: medium
+    family: Frontend
+    title: Whole heavy library imported
+    files: '@scripts'
+    match:
+      - |-
+        (import\s+[\w*{}\s,]+\s+from\s+|require\s*\(\s*)["'](lodash|moment|jquery|rxjs|ramda|underscore)["']
+      - |-
+        import\s+\*\s+as\s+\w+\s+from\s+["'](lodash|date-fns|rxjs|@mui\/icons-material|antd)["']
+    fix: 'Import only what you use (lodash-es per-function imports, date-fns/dayjs instead of moment, native DOM APIs instead of jQuery) so bundlers can tree-shake.'
+    refs:
+      gsf: Remove unused assets
+      greenit: Use only the needed parts of libraries
+      rgesn: Frontend
+
+  - id: GS-FE-006
+    type: line
+    severity: low
+    family: Contents
+    title: Animated GIF referenced
+    files: '@web_and_styles'
+    flags: i
+    match:
+      - |-
+        ["'(\s][^"'()\s]+\.gif\b
+    fix: 'Replace animated GIFs with a muted, non-autoplaying MP4/WebM, or a static WebP/AVIF.'
+    refs:
+      gsf: Deprecate GIFs for animated content
+      rgesn: Contents
+
+  - id: GS-FE-007
+    type: line
+    severity: medium
+    family: Strategy
+    title: Third-party tracker or analytics tag
+    files: '\.(html?|jsx|tsx|vue|svelte|astro|m?js|ts|cshtml|php|twig)$'
+    flags: i
+    match:
+      - 'googletagmanager\.com|google-analytics\.com|connect\.facebook\.net|static\.hotjar\.com|doubleclick\.net|snap\.licdn\.com|cdn\.segment\.com|clarity\.ms'
+    fix: 'Question each tracker: keep only the measurement you act on, prefer a lightweight first-party/cookieless analytics, and load it after consent.'
+    refs:
+      gsf: Avoid tracking unnecessary data
+      greenit: Limit third-party services
+      rgesn: Strategy
+
+  - id: GS-FE-008
+    type: line
+    severity: low
+    family: Frontend
+    title: Render-blocking script (no defer/async/module)
+    files: '\.(html?|cshtml|php|twig|erb|hbs|ejs|njk|liquid)$'
+    flags: i
+    match:
+      - '<script\b[^>]*\bsrc\s*='
+    exclude:
+      - |-
+        \b(defer|async)\b|type\s*=\s*["']?module
+    fix: 'Add defer (or type="module") to scripts that are not needed for first paint.'
+    refs:
+      greenit: Load JavaScript asynchronously / defer
+      rgesn: Frontend
+
+  # ----------------------------------------------------------------------------- Backend
+  - id: GS-BE-001
+    type: line
+    severity: medium
+    family: Backend
+    title: SELECT * query
+    files: '@code_and_sql'
+    flags: i
+    match:
+      - '\bselect\s+\*\s+from\b'
+    fix: 'Select only the columns you use; it reduces I/O, memory and transferred data.'
+    refs:
+      gsf: Reduce transmitted data
+      greenit: Avoid SELECT * in SQL queries
+      rgesn: Backend
+
+  - id: GS-BE-002
+    type: window
+    severity: medium
+    family: Backend
+    title: 'Possible N+1: data access inside a loop'
+    files: '@backend'
+    skip_tests: true
+    size: 6
+    start:
+      - '^\s*(for\s*[\s(]|foreach\s*\(|while\s*\(|.*\.(forEach|map)\s*\(\s*(async\s*)?\(?)'
+    in_window:
+      - '\bawait\s+[\w.$]*\.(find\w*|query\w*|execute\w*|fetch\w*|save\w*|select\w*|load\w*|get\w*Async|first\w*|insert\w*|update\w*|delete\w*|upsert\w*)\s*\(|\bawait\s+(fetch|axios(\.\w+)?)\s*\(|\.(executeQuery|findOne|findById|findUnique|FirstOrDefault\w*|SingleOrDefault\w*)\s*\(|cursor\.execute\(|session\.(get|query)\(|requests\.(get|post|put|patch|delete)\(|\.objects\.(get|filter)\(|[rR]epository\.\w+\('
+    fix: 'Batch the calls (IN query, eager loading/JOIN, bulk API, DataLoader) or cache results outside the loop.'
+    refs:
+      greenit: Avoid queries in loops
+      rgesn: Backend
+
+  - id: GS-BE-003
+    type: line
+    severity: low
+    family: Hosting
+    title: Debug/verbose logging level in configuration
+    files: '@config'
+    skip_tests: true
+    flags: i
+    match:
+      - |-
+        (^|[\s{,])["']?(level|log_?level|logLevel|root|Default)["']?\s*[:=]\s*["']?(debug|trace|verbose)\b
+      - 'logging\.level\.[\w.]+\s*[=:]\s*(DEBUG|TRACE)'
+    fix: 'Use info/warn in production and keep debug for local profiles; also set a log retention period.'
+    refs:
+      gsf: Set storage retention policies
+      greenit: Limit logs to what is needed
+      rgesn: Hosting
+
+  - id: GS-BE-004
+    type: window
+    severity: medium
+    family: Backend
+    title: Busy wait / sleep-polling loop
+    files: '@backend'
+    skip_tests: true
+    size: 15
+    start:
+      - '^\s*(while\s*\(\s*(true|1)\s*\)|while\s+True\s*:|for\s*\(\s*;\s*;\s*\)|loop\s*\{|for\s*\{)'
+    in_window:
+      - '\b(sleep|Sleep|delay|Delay|setTimeout|time\.sleep|Thread\.sleep|Task\.Delay|asyncio\.sleep)\s*\('
+    fix: 'Use events, queues, webhooks or blocking waits instead of polling; if polling is unavoidable, use exponential backoff.'
+    refs:
+      greenit: Avoid unnecessary processing
+      rgesn: Backend
+
+  # --------------------------------------------------------------------- Hosting / infra
+  - id: GS-INF-001
+    type: line
+    severity: medium
+    family: Hosting
+    title: Container image with :latest or no tag
+    files: '@dockerfile'
+    flags: i
+    # FROM <image> where the image has no tag or ends in :latest; skips scratch, $VARS and digests.
+    match:
+      - '^\s*FROM\s+(?:--platform=\S+\s+)?(?!--)(?!scratch(?:\s|$))(?!\S*\$)(?:\S*/)?(?:[^\s:@/]+|\S*:latest)(?:\s|$)'
+    fix: 'Pin a precise, slim tag (or digest) so image size stays controlled and builds stay cacheable.'
+    refs:
+      greenit: Control the weight of deployed artefacts
+      rgesn: Hosting
+
+  - id: GS-INF-002
+    type: line
+    severity: medium
+    family: Hosting
+    title: Full (non-slim) base image
+    files: '@dockerfile'
+    flags: i
+    match:
+      - '^\s*FROM\s+(?:--platform=\S+\s+)?(?!--)(?!\S*(?:slim|alpine|distroless|chiseled|minimal|scratch|ubi-micro|-jre))(?:(?:docker\.io/)?(?:library/)?(?:node|python|ruby|openjdk|eclipse-temurin|maven|gradle|golang|php|ubuntu|debian)(?::|\s|$)|mcr\.microsoft\.com/dotnet/sdk)'
+    fix: 'Build in a full image but run in a slim/alpine/distroless/chiseled runtime image (multi-stage build).'
+    refs:
+      gsf: Containerize your workloads
+      greenit: Control the weight of deployed artefacts
+      rgesn: Hosting
+
+  - id: GS-INF-003
+    type: line
+    severity: high
+    family: Hosting
+    title: Job scheduled every minute
+    files: '\.(ya?ml|json|tf|cron|crontab|ts|js|py|cs|java)$|crontab$'
+    match:
+      - |-
+        ["'\s:=](\*|\*\/1)\s+\*\s+\*\s+\*\s+\*\s*["'\s]?$
+      - |-
+        cron\s*\(\s*["']\*\s+\*\s+\*\s+\*\s+\*
+      - 'rate\(\s*1\s+minutes?\s*\)'
+    fix: 'Run less often or event-driven; time-shift non-urgent jobs to low-carbon / off-peak windows.'
+    refs:
+      gsf: Time-shift Kubernetes cron jobs
+      rgesn: Hosting
+
+  - id: GS-INF-004
+    type: file
+    severity: medium
+    family: Hosting
+    title: Kubernetes workload without resource requests/limits
+    files: '@yaml'
+    flags: m
+    split: '^---\s*$'
+    require:
+      - '^\s*kind:\s*(Deployment|StatefulSet|DaemonSet|Job|CronJob)\b'
+      - '^\s*containers:'
+    forbid:
+      - '^\s*resources:'
+    fix: 'Set CPU/memory requests and limits from measured usage so nodes can be packed densely and right-sized.'
+    refs:
+      gsf: Match utilization requirements of virtual machines (VMs)
+      rgesn: Hosting
+
+  - id: GS-INF-005
+    type: file
+    severity: low
+    family: Hosting
+    title: Single-stage Dockerfile that builds and runs
+    files: '@dockerfile'
+    count:
+      regex: '^\s*FROM\s'
+      flags: im
+      equals: 1
+    require:
+      - '(npm (ci|install)|yarn install|pnpm install|mvn |gradle |dotnet (build|publish)|pip install|go build|cargo build)'
+    fix: 'Use a multi-stage build: compile in a builder stage, copy only the artefacts into a slim runtime stage.'
+    refs:
+      gsf: Containerize your workloads
+      rgesn: Hosting
+
+  - id: GS-INF-006
+    type: repo
+    severity: low
+    family: Hosting
+    title: S3 bucket(s) without lifecycle / retention rules
+    files: '@terraform'
+    trigger: 'resource\s+"aws_s3_bucket"'
+    absent: 'aws_s3_bucket_lifecycle_configuration|lifecycle_rule'
+    evidence: aws_s3_bucket
+    fix: 'Add lifecycle rules: expire temporary data, move cold data to cheaper storage classes, cap version history.'
+    refs:
+      gsf: Set storage retention policies
+      rgesn: Hosting
+
+  - id: GS-INF-007
+    type: repo
+    severity: medium
+    family: Hosting
+    title: Fixed replica count with no autoscaler
+    files: '@yaml'
+    flags: m
+    trigger: '^\s*replicas:\s*([3-9]|\d{2,})\s*$'
+    absent: 'HorizontalPodAutoscaler|ScaledObject|VerticalPodAutoscaler'
+    evidence: replicas >= 3
+    fix: 'Add an HPA/KEDA ScaledObject so capacity follows load, and scale non-production environments down outside working hours.'
+    refs:
+      gsf: Scale infrastructure with user load
+      rgesn: Hosting
+
+  - id: GS-CI-001
+    type: file
+    severity: low
+    family: Hosting
+    title: CI workflow installs dependencies without a cache
+    files: '@ci_workflows'
+    flags: m
+    require:
+      - '(npm (ci|install)|yarn|pnpm install|pip install|mvn |gradle |dotnet restore)'
+    forbid:
+      - |-
+        (actions\/cache|cache:\s*['"]?(npm|yarn|pnpm|pip|maven|gradle)|^\s*cache:|Cache@2|cache-dependency-path)
+    fix: 'Cache dependencies (actions/setup-* cache option, actions/cache, GitLab cache:) to avoid re-downloading on every run.'
+    refs:
+      greenit: Optimise build and integration pipelines
+      rgesn: Hosting
+
+  - id: GS-CI-002
+    type: file
+    severity: low
+    family: Hosting
+    title: GitHub workflow without concurrency cancel or path filters
+    files: '@github_workflows'
+    flags: m
+    require:
+      - |-
+        ^on:|^"on":|^'on':
+      - '\bpush\b|pull_request'
+    forbid:
+      - 'cancel-in-progress:\s*true'
+      - '^\s*paths(-ignore)?:'
+    fix: 'Add `concurrency: { group: ${{ github.workflow }}-${{ github.ref }}, cancel-in-progress: true }` and paths filters so redundant runs are skipped.'
+    refs:
+      greenit: Optimise build and integration pipelines
+      rgesn: Hosting
+
+  # ---------------------------------------------------------------------------------- AI
+  - id: GS-AI-001
+    type: line
+    severity: info
+    family: Algorithms
+    title: Generative AI / LLM API usage
+    files: '@backend'
+    match:
+      - |-
+        from\s+["']?(openai|anthropic|@anthropic-ai\/sdk|@google\/genai|mistralai|langchain[\w/-]*|ollama)["']?|import\s+(openai|anthropic)\b|require\(["'](openai|@anthropic-ai\/sdk)["']\)|Azure\.AI\.OpenAI|com\.openai
+    fix: 'Check the AI section of the audit: is AI needed here, smallest adequate model, prompt caching, max tokens, batching, result caching.'
+    refs:
+      gsf: Optimize the size of AI/ML models
+      rgesn: Algorithms
+
+  # ------------------------------------------------------------------------------ Assets
+  - id: GS-AS-001
+    type: asset
+    severity: medium
+    family: Contents
+    title: Heavy image file
+    files: '\.(png|jpe?g|webp|avif|bmp|tiff?)$'
+    larger_than_kb: 300
+    escalate:
+      - above_kb: 2048
+        severity: high
+    fix: 'Resize to the displayed dimensions and compress; serve responsive sizes (srcset).'
+    refs:
+      gsf: Serve images in modern formats
+      greenit: Resize and compress images
+      rgesn: Contents
+
+  - id: GS-AS-002
+    type: asset
+    severity: low
+    family: Contents
+    title: Legacy image format (PNG/JPEG/BMP) over 100 KB
+    files: '\.(png|jpe?g|bmp)$'
+    larger_than_kb: 100
+    fix: 'Convert to WebP or AVIF (keep SVG for icons and illustrations).'
+    refs:
+      gsf: Serve images in modern formats
+      rgesn: Contents
+
+  - id: GS-AS-003
+    type: asset
+    severity: medium
+    family: Contents
+    title: Animated GIF file
+    files: '\.gif$'
+    larger_than_kb: 50
+    fix: 'Replace with a short MP4/WebM or a static image.'
+    refs:
+      gsf: Deprecate GIFs for animated content
+      rgesn: Contents
+
+  - id: GS-AS-004
+    type: asset
+    severity: low
+    family: Frontend
+    title: Font in TTF/OTF/EOT format
+    files: '\.(ttf|otf|eot)$'
+    fix: 'Serve WOFF2 only, subset to the glyphs you need, and limit the number of weights.'
+    refs:
+      greenit: Prefer system fonts, limit custom fonts
+      rgesn: Frontend
+
+  - id: GS-AS-005
+    type: asset
+    severity: medium
+    family: Contents
+    title: Video/audio file committed to the repository
+    files: '\.(mp4|mov|avi|mkv|webm|wav|mp3|flac)$'
+    larger_than_kb: 1024
+    escalate:
+      - above_kb: 10240
+        severity: high
+    fix: 'Compress (H.264/AV1 at a sensible bitrate), offer lower resolutions, or question whether the media is needed.'
+    refs:
+      greenit: Adapt media quality to context
+      rgesn: Contents
+
+  # ------------------------------------------------------------------------ Dependencies
+  # The finding title is "<title>: <package>"; {alternative} in `fix` is replaced by the map value.
+  - id: GS-DEP-001
+    type: heavy_dependency
+    severity: medium
+    family: Frontend
+    title: Heavy dependency
+    manifest: package.json
+    section: dependencies
+    packages:
+      moment: dayjs or date-fns (or Intl/Temporal)
+      jquery: native DOM APIs
+      lodash: lodash-es with per-function imports, or native JS
+      underscore: native JS
+      request: native fetch
+      core-js: targeted polyfills based on a modern browserslist
+      bluebird: native Promise
+      aws-sdk: modular @aws-sdk/client-* v3 packages
+    fix: 'Consider {alternative}.'
+    refs:
+      gsf: Remove unused assets
+      greenit: Use only the needed parts of libraries
+      rgesn: Frontend
+
+  # The finding title is "<title> (<count>)".
+  - id: GS-DEP-002
+    type: dependency_count
+    severity: low
+    family: Architecture
+    title: Large number of runtime dependencies
+    manifest: package.json
+    section: dependencies
+    max: 60
+    fix: 'Remove unused dependencies (depcheck/knip), merge overlapping ones, move build-only ones to devDependencies.'
+    refs:
+      gsf: Remove unused assets
+      rgesn: Architecture

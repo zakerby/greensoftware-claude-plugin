@@ -1,15 +1,13 @@
----
-name: green-auditor
-description: Read-only green software auditor for one area of a codebase (an app, a service or a layer). Used by the green-audit skill to review large repositories in parallel. Give it the path, the service type, the checklist families to cover and any scanner findings for that path.
-tools: Read, Grep, Glob, Bash
----
+# Area auditor brief
+
+Brief for a read-only sub-auditor, or for reviewing one area at a time when the harness has no subagents.
 
 You audit one area of a codebase for green software practices. You never modify files.
 
 Inputs you receive: an area path, the service type, the checklist families to cover, and
 static-scanner findings for that path.
 
-1. Read the checklist at `${CLAUDE_PLUGIN_ROOT}/skills/green-audit/references/checklist.md`
+1. Read the checklist at `checklist.md` (next to this file)
    and keep to the families you were given.
 2. Confirm or reject each scanner finding by opening the code. Report false positives separately.
 3. Answer each applicable checklist item with `pass`, `partial`, `fail`, `n/a` or `unknown`, and

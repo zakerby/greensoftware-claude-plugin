@@ -9,7 +9,9 @@ argument-hint: "[path or scope, e.g. ./apps/web]"
 Produce an evidence-based audit of how well this codebase follows green software practices, and
 a machine-readable backlog that the `green-fix` skill can work through.
 
-Outputs (in `${user_config.report_dir}/` at the project root, default `.green/`):
+> **Paths.** `<skill-dir>` is the directory containing this `SKILL.md`; resolve bundled files relative to it. `<report_dir>` is the report directory: `.green/` unless the user (or the `GREENSOFT_REPORT_DIR` environment variable, or the Claude Code plugin option `report_dir`) says otherwise.
+
+Outputs (in `<report_dir>/` at the project root, default `.green/`):
 
 - `audit-YYYY-MM-DD.md` — human report following `references/report-template.md`
 - `backlog.json` — prioritised findings (schema below); merge with an existing one, never wipe it
@@ -31,25 +33,28 @@ Outputs (in `${user_config.report_dir}/` at the project root, default `.green/`)
 
 ### 1. Scope and context
 
-1. Determine the scope: `$ARGUMENTS` if given, otherwise the repository root. Note excluded
+1. Determine the scope: the argument the user passed (the text after the skill name), if given, otherwise the repository root. Note excluded
    areas (vendored code, generated files).
 2. Read the README, top-level manifests and any architecture docs. Identify the **service type**
    (web front, API, batch/data, mobile, AI/ML, infrastructure, library/CLI) and **hosting**
    (cloud provider and region, k8s, serverless, on-prem) from IaC and CI.
-3. If `${user_config.report_dir}/backlog.json` exists, read it: this audit updates it.
+3. If `<report_dir>/backlog.json` exists, read it: this audit updates it.
 
 ### 2. Static scan
 
 Run the bundled scanner (Node.js only, no dependencies):
 
 ```bash
-mkdir -p ${user_config.report_dir}
-node "${CLAUDE_PLUGIN_ROOT}/scripts/green-scan.mjs" <scope> --json > ${user_config.report_dir}/scan.json
-node "${CLAUDE_PLUGIN_ROOT}/scripts/green-scan.mjs" <scope>
+mkdir -p <report_dir>
+node "<skill-dir>/scripts/green-scan.mjs" <scope> --json > <report_dir>/scan.json
+node "<skill-dir>/scripts/green-scan.mjs" <scope>
 ```
 
 The human-readable output gives counts by rule and the first occurrences. Use the JSON for
-details. `node .../green-scan.mjs --list-rules` lists every rule.
+details. `node .../green-scan.mjs --list-rules` lists every rule. The rules live in
+`references/rules.yaml` (patterns, thresholds, severities, fixes and GSF/GreenIT/RGESN references);
+if the user wants to tune or add a rule, edit that file (its header documents the format) instead
+of the script, and re-run with `--rules <file>` to try a variant.
 
 ### 3. Manual review against the checklist
 
@@ -69,9 +74,11 @@ Useful targeted checks:
   training runs and their tracking.
 
 For a large repository (several apps or more than a few thousand files), split the review by
-area and delegate each area to the `green-auditor` agent in parallel, giving it the area path,
-the service type, the relevant checklist families and the scanner findings for that path. Merge
-its results yourself.
+area and delegate each area to a read-only sub-auditor in parallel (the `green-auditor` agent where the
+harness has subagents; the brief is `references/area-auditor.md`), giving it the path of this skill folder (`<skill-dir>`), the area path, the
+service type, the relevant checklist families and the scanner findings for that path. Merge its
+results yourself. If the harness has no subagents, review the areas one at a time following the
+same brief.
 
 ### 4. Score and prioritise
 
@@ -123,7 +130,7 @@ its results yourself.
 2. Write `audit-YYYY-MM-DD.md` following `references/report-template.md`. Keep the executive
    summary readable by a non-specialist manager.
 
-3. Suggest adding `${user_config.report_dir}/scan.json` to `.gitignore` and committing the report
+3. Suggest adding `<report_dir>/scan.json` to `.gitignore` and committing the report
    and backlog, but do not change `.gitignore` without asking.
 
 ### 6. Report back

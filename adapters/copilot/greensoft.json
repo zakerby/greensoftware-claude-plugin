@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "hooks": {
+    "postToolUse": [
+      {
+        "type": "command",
+        "matcher": "edit|create",
+        "bash": "node .github/skills/green-audit/scripts/green-scan.mjs --hook --format copilot",
+        "powershell": "node .github/skills/green-audit/scripts/green-scan.mjs --hook --format copilot",
+        "timeoutSec": 15
+      }
+    ]
+  }
+}
