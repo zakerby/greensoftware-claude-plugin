@@ -7,7 +7,7 @@
   "plugins": [
     {
       "name": "green-software",
-      "source": "./plugins/green-software",
+      "source": "./plugins/greensoft",
       "description": "Audit a codebase against green software practices (GSF, GreenIT 115 best practices, RGESN), then fix, review and measure."
     }
   ]
