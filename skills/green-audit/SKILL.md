@@ -75,7 +75,7 @@ Useful targeted checks:
 
 For a large repository (several apps or more than a few thousand files), split the review by
 area and delegate each area to a read-only sub-auditor in parallel (the `green-auditor` agent where the
-harness has subagents; the brief is `references/area-auditor.md`), giving it the area path, the
+harness has subagents; the brief is `references/area-auditor.md`), giving it the path of this skill folder (`<skill-dir>`), the area path, the
 service type, the relevant checklist families and the scanner findings for that path. Merge its
 results yourself. If the harness has no subagents, review the areas one at a time following the
 same brief.

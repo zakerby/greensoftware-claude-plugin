@@ -13,6 +13,7 @@
 //   add --rules FILE to any mode to use another rule referential (default: ../references/rules.yaml)
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseYaml } from "./yaml-lite.mjs";
@@ -419,6 +420,16 @@ function collectPatch(text, files, added, whole) {
   return /^\*\*\* (?:Add|Update) File:/m.test(text);
 }
 
+// Remembers which file-level findings the hook already reported (best effort, never throws).
+const SEEN_FILE = path.join(os.tmpdir(), "greensoft-hook-seen.json");
+const seenKey = (root, f) => `${path.resolve(root, f.file)}|${f.rule}`;
+function loadSeen() {
+  try { return new Set(JSON.parse(fs.readFileSync(SEEN_FILE, "utf8"))); } catch { return new Set(); }
+}
+function saveSeen(set) {
+  try { fs.writeFileSync(SEEN_FILE, JSON.stringify([...set].slice(-500))); } catch { /* best effort */ }
+}
+
 function runHook() {
   let raw = "";
   try { raw = fs.readFileSync(0, "utf8"); } catch { process.exit(0); }
@@ -438,7 +449,17 @@ function runHook() {
   let relevant = res.findings.filter((f) => f.severity !== "info");
   if (added.length || patched) { // a removal-only patch has no added text: nothing new to report
     const addedText = added.join("\n");
-    relevant = relevant.filter((f) => wholeRel.has(f.file) || (f.line && f.snippet && addedText.includes(f.snippet.slice(0, 120))));
+    // File-level findings (no line) cannot be tied to the edit and the pre-edit file is gone, so
+    // on a partial edit each one is reported once per file and rule, then remembered.
+    const seen = loadSeen();
+    const fileLevel = (f) => !f.line && !f.snippet;
+    relevant = relevant.filter((f) => {
+      if (wholeRel.has(f.file)) return true;
+      if (fileLevel(f)) return added.length > 0 && !seen.has(seenKey(root, f));
+      return f.line && f.snippet && addedText.includes(f.snippet.slice(0, 120));
+    });
+    for (const f of relevant) if (fileLevel(f)) seen.add(seenKey(root, f));
+    saveSeen(seen);
   }
   if (!relevant.length) process.exit(0);
 
