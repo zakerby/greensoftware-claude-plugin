@@ -52,11 +52,14 @@ function loadRules(file) {
     seen.add(r.id);
 
     const flagSet = (...parts) => [...new Set(parts.join(""))].join("");
-    const rx = (p, extra = "") => {
+    // g and y make a RegExp stateful (lastIndex), which breaks repeated .test()/.match() calls, so they
+    // are rejected except where the pattern is used for counting or splitting.
+    const rx = (p, extra = "", stateful = false) => {
       let src, flags;
       if (typeof p === "string") { src = p; flags = flagSet(r.flags || "", extra); }
       else if (p && typeof p.regex === "string") { src = p.regex; flags = flagSet(p.flags || "", extra); }
       else bad("a pattern must be a string or { regex, flags }");
+      if (!stateful && /[gy]/.test(flags)) bad(`flags "g" and "y" are not allowed on pattern ${JSON.stringify(src)} (only on "count")`);
       try { return new RegExp(src, flags); } catch (e) { return bad(`invalid regex ${JSON.stringify(src)}: ${e.message}`); }
     };
     const list = (v, field, required) => {
@@ -116,8 +119,8 @@ function loadRules(file) {
       }
       case "file": {
         const require = list(r.require, "require"), forbid = list(r.forbid, "forbid");
-        const split = r.split ? rx(r.split, "m") : null;
-        const count = r.count ? { re: rx({ regex: r.count.regex, flags: r.count.flags || "" }, "g"), equals: num(r.count.equals, "count.equals") } : null;
+        const split = r.split ? rx(r.split, "m", true) : null;
+        const count = r.count ? { re: rx({ regex: r.count.regex, flags: r.count.flags || "" }, "g", true), equals: num(r.count.equals, "count.equals") } : null;
         if (!require.length && !count) bad('needs "require" or "count"');
         rule = {
           ...base, files: filesRe(), skipTests: !!r.skip_tests,
@@ -264,7 +267,7 @@ function scanFile(file, root, findings) {
   }
 
   for (const r of RULES.file) {
-    if (!r.files.test(file) || /green-scan-ignore-file/.test(txt)) continue;
+    if (!r.files.test(file) || (r.skipTests && isTest) || /green-scan-ignore-file/.test(txt)) continue;
     if (r.test(txt)) findings.push(makeFinding(r, file, root, undefined, undefined));
   }
 
@@ -391,17 +394,18 @@ function touched(p) {
   const files = [];
   const added = [];
   const whole = [];
+  let patched = false; // a patch was seen, even if it only removes lines
   if (typeof raw === "string") { // e.g. a bare apply_patch body
-    collectPatch(raw, files, added, whole);
+    patched = collectPatch(raw, files, added, whole);
   } else if (raw && typeof raw === "object") {
     for (const k of ["file_path", "path", "filePath", "notebook_path"]) if (typeof raw[k] === "string") files.push(raw[k]);
     for (const k of ["new_string", "new_str", "newText", "file_text", "content"]) if (typeof raw[k] === "string") added.push(raw[k]);
     // A whole-file write (content / file_text, or a create command) has no partial-edit context.
     if (["file_text", "content"].some((k) => typeof raw[k] === "string") || raw.command === "create") whole.push(...files);
     if (Array.isArray(raw.edits)) for (const e of raw.edits) for (const k of ["new_string", "newText"]) if (typeof e?.[k] === "string") added.push(e[k]);
-    if (typeof raw.command === "string" && /\*\*\* (Add|Update) File:/.test(raw.command)) collectPatch(raw.command, files, added, whole);
+    if (typeof raw.command === "string" && /\*\*\* (Add|Update) File:/.test(raw.command)) patched = collectPatch(raw.command, files, added, whole);
   }
-  return { files, added, whole };
+  return { files, added, whole, patched };
 }
 
 function collectPatch(text, files, added, whole) {
@@ -412,6 +416,7 @@ function collectPatch(text, files, added, whole) {
   // A rename ("*** Move to:") leaves the file at its destination path only.
   for (const m of text.matchAll(/^\*\*\* Move to:\s*(.+?)\s*$/gm)) files.push(m[1]);
   for (const l of text.split(/\r?\n/)) if (l.startsWith("+") && !l.startsWith("+++")) added.push(l.slice(1));
+  return /^\*\*\* (?:Add|Update) File:/m.test(text);
 }
 
 function runHook() {
@@ -422,7 +427,7 @@ function runHook() {
   const fmtArg = args.indexOf("--format");
   const format = fmtArg >= 0 ? args[fmtArg + 1] : detectFormat(payload);
   const cwd = payload.cwd || process.cwd();
-  const { files: rawFiles, added, whole: rawWhole } = touched(payload);
+  const { files: rawFiles, added, whole: rawWhole, patched } = touched(payload);
   const files = [...new Set(rawFiles.map((f) => path.resolve(cwd, f)))].filter((f) => fs.existsSync(f));
   if (!files.length) process.exit(0);
   const root = process.env.CLAUDE_PROJECT_DIR || cwd;
@@ -431,7 +436,7 @@ function runHook() {
   // For edits, only report what the edit itself introduced, so legacy files do not repeat the
   // same warnings on every change. Whole-file writes and new files report everything.
   let relevant = res.findings.filter((f) => f.severity !== "info");
-  if (added.length) {
+  if (added.length || patched) { // a removal-only patch has no added text: nothing new to report
     const addedText = added.join("\n");
     relevant = relevant.filter((f) => wholeRel.has(f.file) || (f.line && f.snippet && addedText.includes(f.snippet.slice(0, 120))));
   }

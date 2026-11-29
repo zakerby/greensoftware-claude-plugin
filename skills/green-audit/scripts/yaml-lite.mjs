@@ -30,7 +30,8 @@ export function parseYaml(text, source = "yaml") {
   const isBlank = (s) => /^\s*(#.*)?$/.test(s);
   const skipBlank = () => { while (i < L.length && isBlank(L[i])) i++; };
 
-  if (L[0] !== undefined && /^---\s*$/.test(L[0])) i = 1;
+  // Optional document-start marker, possibly after header comments and blank lines.
+  { let j = 0; while (j < L.length && isBlank(L[j])) j++; if (j < L.length && /^---\s*$/.test(L[j])) i = j + 1; }
 
   const KEY = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)'|([^\s#'"\[\]{}&*!|>%@`,:-][^#:]*?|-[^\s#:][^#:]*?))\s*:(?:\s+(.*?))?\s*$/;
   const matchKey = (s) => {
