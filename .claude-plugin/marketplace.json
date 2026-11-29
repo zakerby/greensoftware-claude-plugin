@@ -1,8 +1,8 @@
 {
-  "name": "green-software-marketplace",
+  "name": "greensoft",
   "description": "Green software / eco-design plugins for Claude Code",
   "owner": {
-    "name": "Green Software Champions"
+    "name": "Nicolas Kerdelhué"
   },
   "plugins": [
     {
