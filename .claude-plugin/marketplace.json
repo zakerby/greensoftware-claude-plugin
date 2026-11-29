@@ -1,0 +1,14 @@
+{
+  "name": "green-software-marketplace",
+  "description": "Green software / eco-design plugins for Claude Code",
+  "owner": {
+    "name": "Green Software Champions"
+  },
+  "plugins": [
+    {
+      "name": "green-software",
+      "source": "./plugins/green-software",
+      "description": "Audit a codebase against green software practices (GSF, GreenIT 115 best practices, RGESN), then fix, review and measure."
+    }
+  ]
+}
